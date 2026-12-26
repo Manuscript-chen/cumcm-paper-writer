@@ -1,0 +1,205 @@
+{
+  "mdi:basketball": {
+    "file": "mdi__basketball.svg",
+    "source_url": "https://api.iconify.design/mdi/basketball.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  },
+  "mdi:run-fast": {
+    "file": "mdi__run-fast.svg",
+    "source_url": "https://api.iconify.design/mdi/run-fast.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  },
+  "tabler:radar-2": {
+    "file": "tabler__radar-2.svg",
+    "source_url": "https://api.iconify.design/tabler/radar-2.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:circles-relation": {
+    "file": "tabler__circles-relation.svg",
+    "source_url": "https://api.iconify.design/tabler/circles-relation.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:route": {
+    "file": "tabler__route.svg",
+    "source_url": "https://api.iconify.design/tabler/route.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:polygon": {
+    "file": "tabler__polygon.svg",
+    "source_url": "https://api.iconify.design/tabler/polygon.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:filter": {
+    "file": "tabler__filter.svg",
+    "source_url": "https://api.iconify.design/tabler/filter.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:chart-line": {
+    "file": "tabler__chart-line.svg",
+    "source_url": "https://api.iconify.design/tabler/chart-line.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:adjustments-horizontal": {
+    "file": "tabler__adjustments-horizontal.svg",
+    "source_url": "https://api.iconify.design/tabler/adjustments-horizontal.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:packages": {
+    "file": "tabler__packages.svg",
+    "source_url": "https://api.iconify.design/tabler/packages.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:clock-2": {
+    "file": "tabler__clock-2.svg",
+    "source_url": "https://api.iconify.design/tabler/clock-2.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:building-factory-2": {
+    "file": "tabler__building-factory-2.svg",
+    "source_url": "https://api.iconify.design/tabler/building-factory-2.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:refresh": {
+    "file": "tabler__refresh.svg",
+    "source_url": "https://api.iconify.design/tabler/refresh.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:database": {
+    "file": "tabler__database.svg",
+    "source_url": "https://api.iconify.design/tabler/database.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:drone": {
+    "file": "tabler__drone.svg",
+    "source_url": "https://api.iconify.design/tabler/drone.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:rocket": {
+    "file": "tabler__rocket.svg",
+    "source_url": "https://api.iconify.design/tabler/rocket.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:cloud": {
+    "file": "tabler__cloud.svg",
+    "source_url": "https://api.iconify.design/tabler/cloud.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:cloud-fog": {
+    "file": "tabler__cloud-fog.svg",
+    "source_url": "https://api.iconify.design/tabler/cloud-fog.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:target": {
+    "file": "tabler__target.svg",
+    "source_url": "https://api.iconify.design/tabler/target.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:target-arrow": {
+    "file": "tabler__target-arrow.svg",
+    "source_url": "https://api.iconify.design/tabler/target-arrow.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:layers-intersect": {
+    "file": "tabler__layers-intersect.svg",
+    "source_url": "https://api.iconify.design/tabler/layers-intersect.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:git-fork": {
+    "file": "tabler__git-fork.svg",
+    "source_url": "https://api.iconify.design/tabler/git-fork.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:shield-check": {
+    "file": "tabler__shield-check.svg",
+    "source_url": "https://api.iconify.design/tabler/shield-check.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:chart-gantt": {
+    "file": "tabler__chart-gantt.svg",
+    "source_url": "https://api.iconify.design/tabler/chart-gantt.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "tabler:chart-dots-2": {
+    "file": "tabler__chart-dots-2.svg",
+    "source_url": "https://api.iconify.design/tabler/chart-dots-2.svg",
+    "library": "Tabler Icons",
+    "license": "MIT",
+    "style": "uniform-line"
+  },
+  "mdi:quadcopter": {
+    "file": "mdi__quadcopter.svg",
+    "source_url": "https://api.iconify.design/mdi/quadcopter.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  },
+  "mdi:rocket": {
+    "file": "mdi__rocket.svg",
+    "source_url": "https://api.iconify.design/mdi/rocket.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  },
+  "mdi:cloud": {
+    "file": "mdi__cloud.svg",
+    "source_url": "https://api.iconify.design/mdi/cloud.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  },
+  "mdi:target": {
+    "file": "mdi__target.svg",
+    "source_url": "https://api.iconify.design/mdi/target.svg",
+    "library": "Material Design Icons",
+    "license": "Apache-2.0",
+    "style": "solid-silhouette"
+  }
+}

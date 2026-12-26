@@ -1,0 +1,95 @@
+% =========================================================================
+% 国赛论文高频 XeLaTeX 排版构件示例集（配合 cumcm.cls 使用）
+% =========================================================================
+
+% ---------- 1. 双图 minipage 并排（C 题与 B 题高频紧致排布） ----------
+\begin{figure}[!htbp]
+  \centering
+  \begin{minipage}[b]{0.47\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{demo_C_evsi_ladder.pdf}
+    \caption{信息价值阶梯对比}
+    \label{fig:evsi-ladder}
+  \end{minipage}\hfill
+  \begin{minipage}[b]{0.47\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{demo_C_param_heatmap.pdf}
+    \caption{$(q_0, q_a)$ 参数网格费用热力图}
+    \label{fig:param-grid}
+  \end{minipage}
+\end{figure}
+
+% ---------- 2. 跨页自动续表头符号说明表（longtable 标准三线表） ----------
+\begin{longtable}{>{\centering\arraybackslash}p{2.4cm} p{9.2cm} >{\centering\arraybackslash}p{2.6cm}}
+  \caption{模型主要符号说明}\label{tab:long-symbols} \\
+  \topbookrule
+  符号 & 含义 & 单位 \\
+  \midbookrule
+  \endfirsthead
+  \caption[]{模型主要符号说明（续）} \\
+  \topbookrule
+  符号 & 含义 & 单位 \\
+  \midbookrule
+  \endhead
+  \midbookrule
+  \multicolumn{3}{r}{\zihao{-5} 续下页} \\
+  \endfoot
+  \botbookrule
+  \endlastfoot
+  $r$ & 到药材中心轴线的径向距离 & m \\
+  $T(r,t)$ & 位置 $r$、时刻 $t$ 处的药材温度 & $^\circ\mathrm{C}$ \\
+  $C(r,t)$ & 干基水分浓度 & $\mathrm{kg/kg}$ \\
+  $\xi$ & 归一化材料坐标，$\xi = r / R(t)$ & — \\
+\end{longtable}
+
+% ---------- 3. 多策略横向定量对比三线表（主策略行加粗 + threeparttable 齐边表注） ----------
+\begin{table}[!htbp]
+  \centering
+  \begin{threeparttable}
+    \caption{主要策略全年购电费用汇总与对比}
+    \label{tab:strategy-summary}
+    \begin{tabular}{lrrrr}
+      \topbookrule
+      策略名称 & 计划费（万元） & 紧急费（万元） & 总费用（万元） & 处方系数 $P$ \\
+      \midbookrule
+      均值基线（B0） & 1\,225.74 & 303.94 & 1\,529.68 & 0.000 \\
+      条件分位理论值 & 1\,316.59 & 57.16 & 1\,373.75 & 0.516 \\
+      \textbf{本文主策略（$q^*=0.75$）} & \textbf{1\,296.09} & \textbf{76.67} & \textbf{1\,372.76} & \textbf{0.520} \\
+      \midbookrule
+      完全信息下界（Oracle） & 1\,227.71 & 0.00 & 1\,227.71 & 1.000 \\
+      \botbookrule
+    \end{tabular}
+    \begin{tablenotes}[flushleft]
+      \zihao{-5}\songti
+      \item 注：评估区间为 2 月 1 日至 12 月 31 日共 334 天；处方系数 $P$ 衡量相对均值基线关闭理论提升空间的比例。
+    \end{tablenotes}
+  \end{threeparttable}
+\end{table}
+
+% ---------- 4. 严谨定理与证毕环境（B 题与 D 题高频） ----------
+\begin{proposition}[同直径圆的充要覆盖判据]
+  设凸交会多边形 $P$ 的顶点集为 $V$，最远点对为 $A, B \in V$，直径 $D = \|A - B\|$，中点 $M = (A + B)/2$。则 $P$ 可被直径为 $D$ 的圆盘覆盖，当且仅当
+  \begin{equation}
+    \max_{z \in V} \|z - M\| \le \frac{D}{2}.
+    \label{eq:cover-iff}
+  \end{equation}
+\end{proposition}
+\begin{proof}
+  若圆心为 $O$、半径为 $D/2$ 的圆盘包含 $A, B$，由三角不等式有 $D = \|A - B\| \le \|A - O\| + \|O - B\| \le D$，等号成立迫使 $O = M$。再由圆盘凸性可知覆盖全部顶点等价于覆盖凸包 $P$。
+\end{proof}
+
+% ---------- 5. 三线式算法伪代码（复杂迭代或滚动调度） ----------
+\begin{algorithm}[!htbp]
+  \caption{多源预报驱动的日内滚动优化算法}
+  \label{alg:mpc-rolling}
+  \begin{algorithmic}[1]
+    \Require 历史窗口净负载残差 $\mathcal{R}_d$，预报更新时刻集 $\{0{:}00, 6{:}00, 12{:}00, 18{:}00\}$，储能初始电量 $s_0$
+    \Ensure 全日计划与调整后购电序列 $\{a_t\}_{t=1}^{144}$ 及储能调度轨迹 $\{s_t\}_{t=1}^{144}$
+    \State 0:00 依据历史同类日残差构建条件分位 $\hat{N}_{t}^{(q_0)}$，求解日前 LP 得初始计划 $g_t$
+    \For{每个日内更新时刻 $k \in \{6{:}00, 12{:}00, 18{:}00\}$}
+      \State 观测已实现净负载与当前实际电量 $s_{t_k}$，按逆 MSE 权重融合最新光伏预报
+      \State 在剩余时段 $[t_k+1, 144]$ 求解含调整惩罚的线性规划，更新 $a_t$
+    \EndFor
+    \State 按实时供需平衡结算紧急购电与弃光，输出当日总费用
+  \end{algorithmic}
+\end{algorithm}

@@ -1,0 +1,147 @@
+% 全国大学生数学建模竞赛（国赛）标准论文模板（XeLaTeX）
+% 如需采用阿拉伯数字一级标题（如“1 问题重述”），改为 \documentclass[arabicsec]{cumcm}
+% 若切换至最新版官方 cumcmthesis.cls 提交电子版，务必启用 \documentclass[withoutpreface,bwprint]{cumcmthesis}
+% 严禁在电子版正文插入目录（\tableofcontents）、承诺书或编号专用页
+\documentclass{cumcm}
+
+\title{基于核心方法与约束机制的研究对象建模与优化策略}
+
+\keywords{关键词一\quad 关键词二\quad 关键词三\quad 关键词四\quad 关键词五}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+此处为总领首段（约 100 字），凝练交代问题核心矛盾与全篇统一建模框架。
+
+\textbf{针对问题一，}此处交代核心建模方法、求解算法、\textbf{精确量化结果与单位}，以及一句话机理解释或验证结论。
+
+\textbf{针对问题二，}此处交代相较问题一的新增约束与扩展模型、求解方案、\textbf{精确量化结果与单位}，以及对照验证结论。
+
+\textbf{针对问题三，}此处交代多阶段或长时程模型结构、求解与校准方法、\textbf{精确量化结果与单位}，以及核心发现。
+
+\textbf{针对问题四，}此处交代最终扩展情形下的建模思路、\textbf{精确量化结果与单位}，以及较前问的定量变化与归因。
+
+综合结果表明，此处用两至三句提炼贯通全篇的深层规律或工程决策建议（可选）。
+\end{abstract}
+
+% ==================== 正文（严禁插目录，从第 2 页起） ====================
+\section{问题重述}
+
+\subsection{问题背景}
+在此用平实准确的学术书面语概括问题背景与核心矛盾。
+
+\subsection{问题的提出}
+\noindent\textbf{问题一：}简明重述已知条件、约束边界与目标输出。
+
+\noindent\textbf{问题二：}简明重述第二问核心任务与扩展条件。
+
+\noindent\textbf{问题三：}简明重述第三问核心任务与扩展条件。
+
+\noindent\textbf{问题四：}简明重述第四问核心任务与扩展条件。
+
+\section{问题分析}
+
+\subsection{总体分析与技术路线}
+在此点明四个子问题共享的数学内核与逐问递增难点，并引出全篇总技术路线图。
+
+\subsection{各子问题分析}
+依次分条分析问题一至问题四的新增难点、建模抽象与检验思路。
+
+\section{模型假设}
+\begin{enumerate}
+  \item \textbf{核心简化假设一：}写明具体简化边界及基于题设参数的合理性依据。
+  \item \textbf{核心简化假设二：}写明物理、几何或数据边界条件。
+  \item \textbf{核心简化假设三：}写明决策与信息获取的时序或无泄漏前提。
+  \item \textbf{核心简化假设四：}写明统一评价口径或资源窗口假设。
+\end{enumerate}
+
+\section{符号说明}
+表 \ref{tab:symbols} 列出本文反复使用的主要符号，仅在局部推导中出现的中间量随用随定义。
+
+\begin{table}[!htbp]
+  \centering
+  \begin{threeparttable}
+    \caption{主要符号说明}
+    \label{tab:symbols}
+    \begin{tabularx}{0.92\textwidth}{>{\centering\arraybackslash}p{2.4cm} Y >{\centering\arraybackslash}p{2.4cm}}
+      \topbookrule
+      符号 & 含义 & 单位 \\
+      \midbookrule
+      $x_i$ & 第 $i$ 个决策变量或状态变量 & — \\
+      $t$ & 时间变量 & s \\
+      $J^*$ & 目标函数最优值 & 元 \\
+      \botbookrule
+    \end{tabularx}
+    \begin{tablenotes}[flushleft]
+      \footnotesize\songti
+      \item 注：仅在局部推导中出现的中间量于首次出现处定义；无量纲量记为“—”。
+    \end{tablenotes}
+  \end{threeparttable}
+\end{table}
+
+\section{模型的建立与求解}
+
+\subsection{问题一模型的建立与求解}
+在此按对应题型风格展开模型建立、算法设计与求解结果分析，核心公式示例见式 \eqref{eq:demo}：
+\begin{equation}
+  \min_{\bm{x} \in \mathcal{X}} f(\bm{x}) = \sum_{t=1}^{T} c_t x_t.
+  \label{eq:demo}
+\end{equation}
+
+\subsection{问题二模型的建立与求解}
+依次承接问题一展开。
+
+\section{模型的检验与灵敏度分析}
+按题型匹配解析或退化校验、网格收敛、单模块消融、概率校准、全量可行性复算或单因素参数灵敏度分析。
+
+\section{模型的评价与推广}
+
+\subsection{模型的优点}
+\begin{enumerate}
+  \item \textbf{紧扣本文具体机制的优点一：}附对应定量依据或理论保证。
+  \item \textbf{紧扣本文具体机制的优点二：}附对应定量依据或理论保证。
+\end{enumerate}
+
+\subsection{模型的不足与改进方向}
+\begin{enumerate}
+  \item 与前文模型假设呼应的局限及可落地技术改进路线。
+\end{enumerate}
+
+\subsection{模型的推广}
+说明如何替换几何坐标、边界条件或约束规则迁移至相近领域，并在末句以一句话自然收束全文核心价值（国赛优秀论文默认不单设“结论”章，直接承接下方 AI 工具使用声明与参考文献）。
+
+% ==================== 强制必含：AI 工具使用声明 ====================
+% 根据实际使用情况二选一填写，全程严格匿名（零校名、队号、姓名），详细记录归入支撑材料
+\aideclaration{本参赛队在竞赛过程中使用了 AI 工具，主要用于代码编写与调试辅助、图表绘制优化、文献格式核查与论文语言润色。所有核心数学建模推导、数值实验验证与最终结论判定均由参赛队员独立核验并承担全部责任，详细使用情况见支撑材料。}
+
+% ==================== 参考文献（GB/T 7714） ====================
+\begin{thebibliography}{9}
+  \bibitem{ref1} 作者. 文献题名[M]. 版本. 出版地: 出版社, 出版年: 页码.
+  \bibitem{ref2} AUTHOR A, AUTHOR B. Article title[J]. Journal Name, Year, 12(3): 45--60.
+\end{thebibliography}
+
+% ==================== 可选附录（按需启用，完整源码与全量数据表归入支撑材料） ====================
+% \clearpage
+% \begin{appendices}
+% \section{支撑材料文件列表}
+% \begin{table}[!htbp]
+%   \centering
+%   \caption{支撑材料文件清单}
+%   \label{tab:support_files}
+%   \begin{tabularx}{0.92\textwidth}{>{\raggedright\arraybackslash}p{4.8cm} Y}
+%     \topbookrule
+%     文件名 & 功能与内容说明 \\
+%     \midbookrule
+%     \texttt{solve\_q1.py} & 问题一核心建模求解与数值输出脚本 \\
+%     \texttt{result1.xlsx} & 问题一完整数值结果明细表 \\
+%     \texttt{ai\_usage\_report.pdf} & 竞赛全程 AI 工具使用报告与交互记录 \\
+%     \botbookrule
+%   \end{tabularx}
+% \end{table}
+% \section{精简核心求解代码节选}
+% % 仅附核心算法段，完整可复现源代码与运行环境说明见支撑材料压缩包，严禁出现本机路径或个人身份信息
+% \end{appendices}
+
+\end{document}
