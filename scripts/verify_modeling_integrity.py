@@ -2014,6 +2014,84 @@ def audit_unledgered_entity_counts(
     return errors, warnings, stats
 
 
+def probe_stale_result_timestamps(
+    project_dir: Union[str, pathlib.Path],
+    *,
+    ledger_path: Optional[Union[str, pathlib.Path]] = None,
+    threshold_sec: float = 120.0,
+) -> Tuple[List[str], List[str], Dict[str, Any]]:
+    """Probe 7: Warn when 04_code/src/*.py (excluding plot_*.py) is strictly newer than
+    verified_ledger.json or 04_code/results/*.csv by more than threshold_sec seconds."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    root = pathlib.Path(project_dir).resolve()
+    stats: Dict[str, Any] = {
+        "stale_timestamp_checked": False,
+        "stale_targets": [],
+    }
+
+    src_dir = root / "04_code" / "src"
+    if not src_dir.is_dir():
+        return errors, warnings, stats
+
+    solver_pys: List[pathlib.Path] = []
+    for p in sorted(src_dir.rglob("*.py")):
+        if not p.is_file():
+            continue
+        rel_parts = p.relative_to(src_dir).parts
+        if any(part in SKIP_CODE_DIRS for part in rel_parts[:-1]):
+            continue
+        if p.name.lower().startswith("plot_"):
+            continue
+        solver_pys.append(p)
+    if not solver_pys:
+        return errors, warnings, stats
+
+    try:
+        newest_py = max(solver_pys, key=lambda p: p.stat().st_mtime)
+        newest_py_mtime = newest_py.stat().st_mtime
+    except OSError:
+        return errors, warnings, stats
+
+    newest_py_rel = str(newest_py.relative_to(root)).replace("\\", "/")
+    stats["stale_timestamp_checked"] = True
+    stats["newest_solver_script"] = newest_py_rel
+
+    stale_items: List[str] = []
+
+    lp = pathlib.Path(ledger_path).resolve() if ledger_path else (root / "verified_ledger.json")
+    if lp.is_file():
+        try:
+            lag = newest_py_mtime - lp.stat().st_mtime
+            if lag > threshold_sec:
+                stale_items.append(f"{lp.name} (older by {int(round(lag))}s)")
+        except OSError:
+            pass
+
+    res_dir = root / "04_code" / "results"
+    if res_dir.is_dir():
+        csv_files = [p for p in sorted(res_dir.glob("*.csv")) if p.is_file()]
+        if csv_files:
+            try:
+                newest_csv = max(csv_files, key=lambda p: p.stat().st_mtime)
+                lag = newest_py_mtime - newest_csv.stat().st_mtime
+                if lag > threshold_sec:
+                    csv_rel = str(newest_csv.relative_to(root)).replace("\\", "/")
+                    stale_items.append(f"{csv_rel} (latest CSV older by {int(round(lag))}s)")
+            except OSError:
+                pass
+
+    stats["stale_targets"] = stale_items
+    if stale_items:
+        warnings.append(
+            f"STALE_RESULT_TIMESTAMPS: Solver source `{newest_py_rel}` was modified more than "
+            f"{int(threshold_sec)}s after persisted output(s) [{'; '.join(stale_items)}]; "
+            f"re-run solvers so verified_ledger.json and 04_code/results/*.csv stay strictly synced with source code."
+        )
+
+    return errors, warnings, stats
+
+
 # ---------------------------------------------------------------------------
 # Unified Orchestrator & CLI
 # ---------------------------------------------------------------------------
@@ -2031,7 +2109,7 @@ def verify_modeling_integrity(
         project_dir: Root directory of the CUMCM modeling workspace.
         tex_path: Optional explicit path to main .tex file (defaults to <project_dir>/main.tex).
         require_manifest: If True, missing 04_code/integrity_manifest.json is reported as ERROR.
-        probes: Optional subset of ('callgraph', 'ablation', 'uncertainty', 'counts', 'manifest', 'entity_counts').
+        probes: Optional subset of ('callgraph', 'ablation', 'uncertainty', 'counts', 'manifest', 'entity_counts', 'timestamps').
         ledger_path: Optional explicit path to verified_ledger.json.
 
     Returns:
@@ -2042,7 +2120,7 @@ def verify_modeling_integrity(
     selected = (
         set(probes)
         if probes
-        else {"callgraph", "ablation", "uncertainty", "counts", "manifest", "entity_counts"}
+        else {"callgraph", "ablation", "uncertainty", "counts", "manifest", "entity_counts", "timestamps"}
     )
 
     errors: List[str] = []
@@ -2121,6 +2199,13 @@ def verify_modeling_integrity(
         stats.update(s)
         probe_out["entity_counts"] = {"errors": e, "warnings": w, "stats": s}
 
+    if "timestamps" in selected:
+        e, w, s = probe_stale_result_timestamps(root, ledger_path=ledger_path)
+        errors.extend(e)
+        warnings.extend(w)
+        stats.update(s)
+        probe_out["timestamps"] = {"errors": e, "warnings": w, "stats": s}
+
     return {
         "errors": errors,
         "warnings": warnings,
@@ -2135,7 +2220,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ver = sub.add_parser("verify", help="Run all 6 modeling integrity probes on a project directory.")
+    p_ver = sub.add_parser("verify", help="Run all 7 modeling integrity probes on a project directory.")
     p_ver.add_argument("project_dir", help="CUMCM project root directory.")
     p_ver.add_argument("--tex", default="", help="Optional explicit path to main .tex file.")
     p_ver.add_argument("--ledger", default="", help="Optional explicit path to verified_ledger.json.")
@@ -2147,7 +2232,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument(
         "--probes",
         default="",
-        help="Optional comma-separated subset of probes: callgraph,ablation,uncertainty,counts,manifest,entity_counts.",
+        help="Optional comma-separated subset of probes: callgraph,ablation,uncertainty,counts,manifest,entity_counts,timestamps.",
     )
     p_ver.add_argument("--json", action="store_true", help="Output full machine-readable JSON report.")
 

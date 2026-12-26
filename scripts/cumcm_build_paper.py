@@ -109,7 +109,7 @@ LATEX_SYMBOL_MAP: Dict[str, str] = {
     r"\Rightarrow": "⇒", r"\Leftarrow": "⇐", r"\Leftrightarrow": "⇔",
     r"\Longrightarrow": "⟹", r"\Longleftarrow": "⟸", r"\Longleftrightarrow": "⟺",
     r"\implies": "⟹", r"\impliedby": "⟸", r"\iff": "⟺",
-    r"\dagger": "†", r"\ddagger": "‡", r"\perp": "⊥", r"\parallel": "∥",
+    r"\dagger": "†", r"\ddagger": "‡", r"\perp": "⊥", r"\bot": "⊥", r"\top": "⊤", r"\parallel": "∥",
     r"\angle": "∠", r"\triangle": "△", r"\square": "□", r"\blacksquare": "■",
     r"\diamond": "⋄", r"\prime": "′",
     r"\ldots": "…", r"\cdots": "⋯", r"\dots": "…", r"\vdots": "⋮", r"\ddots": "⋱",
@@ -1955,8 +1955,77 @@ def _clean_latex_inline(
     s = s.replace("{", "").replace("}", "")
     s = s.replace("\\", "")
     s = s.replace(_LBR, "{").replace(_RBR, "}")
+    s = re.sub(r"[\r\n]+", " ", s)
     s = re.sub(r"[ \t]+", " ", s)
     return s.strip()
+
+
+def _split_paragraph_chunks(raw_text: str) -> List[str]:
+    """Split prose on top-level newlines or explicit LaTeX line breaks (\\\\, \\newline, \\par)
+    outside inline $...$ math and brace groups so justified paragraphs never receive <w:br/>."""
+    s = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not s:
+        return []
+    chunks: List[str] = []
+    buf: List[str] = []
+    i = 0
+    n = len(s)
+    in_math = False
+    brace_depth = 0
+
+    def _flush() -> None:
+        seg = "".join(buf).strip()
+        buf.clear()
+        if seg:
+            chunks.append(seg)
+
+    while i < n:
+        ch = s[i]
+        esc = _is_escaped(s, i)
+        if ch == "$" and not esc:
+            in_math = not in_math
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_math:
+            if ch == "{" and not esc:
+                brace_depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "}" and not esc:
+                brace_depth = max(0, brace_depth - 1)
+                buf.append(ch)
+                i += 1
+                continue
+            if brace_depth == 0:
+                if ch == "\n":
+                    _flush()
+                    i += 1
+                    continue
+                if s.startswith(r"\\", i) and not esc:
+                    _flush()
+                    i += 2
+                    if i < n and s[i] == "*":
+                        i += 1
+                    j = i
+                    while j < n and s[j] in " \t":
+                        j += 1
+                    if j < n and s[j] == "[":
+                        _, i = _extract_balanced_bracket(s, j)
+                    continue
+                if s.startswith(r"\newline", i) and not esc and (i + 8 >= n or not s[i + 8].isalpha()):
+                    _flush()
+                    i += 8
+                    continue
+                if s.startswith(r"\par", i) and not esc and (i + 4 >= n or not s[i + 4].isalpha()):
+                    _flush()
+                    i += 4
+                    continue
+        buf.append(ch)
+        i += 1
+    _flush()
+    return chunks
 
 
 _TABLE_FILE_EXT_RE = re.compile(
@@ -2256,6 +2325,8 @@ def _append_rich_latex_to_paragraph(
                     out_txt = _normalize_math_minus(out_txt)
                     if _TABLE_FILE_EXT_RE.search(out_txt):
                         out_txt = _insert_path_break_hints(out_txt)
+            else:
+                out_txt = re.sub(r"[\r\n]+", " ", out_txt)
             run = p.add_run(out_txt)
             _style_docx_run(
                 run,
@@ -2441,6 +2512,35 @@ def _preprocess_makecell(body: str) -> str:
     return s
 
 
+def _strip_longtable_control_blocks(tab_body: str) -> str:
+    """Keep only the first-page header and data body of a LaTeX longtable.
+
+    Follows longtable.sty box semantics: each marker (\\endfirsthead, \\endhead, \\endfoot,
+    \\endlastfoot) terminates the preceding control block. Keeps \\endfirsthead (or \\endhead
+    when no \\endfirsthead exists) plus the data body after the final marker, discarding
+    repeated continuation headers ('续表') and footers ('（续下页）').
+    """
+    marker_re = re.compile(r"\\(endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])")
+    matches = list(marker_re.finditer(tab_body))
+    if not matches:
+        return tab_body
+    boxes: Dict[str, str] = {}
+    prev_end = 0
+    for m in matches:
+        boxes[m.group(1)] = tab_body[prev_end:m.start()]
+        prev_end = m.end()
+    body_tail = tab_body[prev_end:]
+    kept_header = boxes.get("endfirsthead")
+    if kept_header is None:
+        kept_header = boxes.get("endhead", "")
+    if kept_header and not re.search(r"\\(?:midbookrule|midrule)(?![A-Za-z])", kept_header):
+        kept_header = kept_header.rstrip()
+        if not re.search(r"(?<!\\)\\\\(?:\[[^\]]*\])?\s*$", kept_header):
+            kept_header += r" \\"
+        kept_header += "\n\\midrule"
+    return (kept_header + "\n" + body_tail) if kept_header else body_tail
+
+
 def _parse_tabular_block(
     block: str,
     label_map: Optional[Dict[str, str]] = None,
@@ -2461,6 +2561,8 @@ def _parse_tabular_block(
     header_rows: Optional[int] = None
 
     if tab_body:
+        if tab_env == "longtable" or re.search(r"\\(?:endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])", tab_body):
+            tab_body = _strip_longtable_control_blocks(tab_body)
         # Remove tabular-level layout commands before row splitting
         tab_body = _replace_cmd_with_balanced(tab_body, "renewcommand", 2, lambda _a, _b: "")
         tab_body = _replace_cmd_with_balanced(tab_body, "setlength", 2, lambda _a, _b: "")
@@ -2686,7 +2788,7 @@ def _parse_algorithm_block(
             _push_decl("输出：", _strip_leading_alg_sep(m_ens.group(1)))
             continue
 
-        m_ret = re.match(r"^\\Return(?![A-Za-z])([\s\S]*)$", ln_s)
+        m_ret = re.match(r"^(?:\\State(?![A-Za-z])\s*)?\\Return(?![A-Za-z])([\s\S]*)$", ln_s)
         if m_ret:
             ret_kw = "返回 " if is_zh_alg else "Return "
             _push_step(indent, ret_kw + _strip_leading_alg_sep(m_ret.group(1)))
@@ -2700,6 +2802,7 @@ def _parse_algorithm_block(
 
         ln_s = _strip_leading_alg_sep(ln_s)
         if ln_s:
+            ln_s = re.sub(r"\\Return(?![A-Za-z])\s*", "返回 " if is_zh_alg else "Return ", ln_s)
             _push_step(indent, ln_s)
 
     return {
@@ -3059,13 +3162,17 @@ def parse_latex_manuscript(tex_path: pathlib.Path) -> Dict[str, Any]:
             app_raw = body[app_cmd_m.end():]
             body = body[:app_cmd_m.start()]
 
-    # Extract AI declaration using balanced braces
+    # Extract AI declaration using balanced braces (preserving paragraph breaks as \n)
     ai_decl = ""
     ai_decl_raw = ""
     ai_res = _extract_cmd_arg(body, r"\\aideclaration")
     if ai_res:
         ai_decl_raw = ai_res[0].strip()
-        ai_decl = _clean_latex_inline(ai_decl_raw, label_map, bib_map)
+        ai_decl = "\n".join(
+            c
+            for c in (_clean_latex_inline(seg, label_map, bib_map) for seg in _split_paragraph_chunks(ai_decl_raw))
+            if c
+        )
         body = body[:ai_res[1]] + body[ai_res[2]:]
 
     # Extract references
@@ -3713,32 +3820,67 @@ def _add_display_equation_paragraph(
     label_map: Optional[Dict[str, str]] = None,
     bib_map: Optional[Dict[str, int]] = None,
 ) -> None:
-    """Emit a native Word <m:oMathPara> display equation with optional right-aligned number."""
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
-    from docx.oxml import OxmlElement
-    from docx.shared import Mm, Pt
+    """Emit a native Word <m:oMathPara> display equation with optional right-aligned number.
 
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(4)
-    p.paragraph_format.space_after = Pt(4)
-    p.paragraph_format.line_spacing = 1.15
+    Numbered equations use a 2-column borderless fixed-width layout table (88% centered formula,
+    12% right-aligned vertically-centered number) so long wrapped formulas never misalign `(k)`.
+    """
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
 
     omml_para = latex_to_omml_element(eq_latex, display=True, label_map=label_map, bib_map=bib_map)
 
     if eq_num is not None:
-        # 160mm text width (A4 210mm - 25mm left - 25mm right): center at 80mm, right at 160mm
-        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        p.paragraph_format.tab_stops.add_tab_stop(Mm(80), WD_TAB_ALIGNMENT.CENTER)
-        p.paragraph_format.tab_stops.add_tab_stop(Mm(160), WD_TAB_ALIGNMENT.RIGHT)
+        tbl = doc.add_table(rows=1, cols=2)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tblPr = tbl._tbl.tblPr
+        for old in tblPr.findall(qn("w:tblBorders")):
+            tblPr.remove(old)
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "bottom", "left", "right", "insideH", "insideV"):
+            el = OxmlElement(f"w:{edge}")
+            el.set(qn("w:val"), "none")
+            el.set(qn("w:sz"), "0")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "auto")
+            borders.append(el)
+        tblPr.append(borders)
+        # 16.0 cm text width (A4 210mm - 25mm left - 25mm right): 88% (14.08 cm) + 12% (1.92 cm)
+        _apply_fixed_table_column_widths(tbl, [14.08, 1.92])
+        _set_table_cell_margins(tbl, lr_dxa=0, tb_dxa=20)
+        trPr = tbl.rows[0]._tr.get_or_add_trPr()
+        if trPr.find(qn("w:cantSplit")) is None:
+            trPr.append(OxmlElement("w:cantSplit"))
+        for ci in (0, 1):
+            tcPr = tbl.cell(0, ci)._tc.get_or_add_tcPr()
+            for old in tcPr.findall(qn("w:vAlign")):
+                tcPr.remove(old)
+            va = OxmlElement("w:vAlign")
+            va.set(qn("w:val"), "center")
+            tcPr.append(va)
 
-        r_tab1 = p.add_run()
-        r_tab1._r.append(OxmlElement("w:tab"))
-        p._p.append(omml_para)
-        r_tab2 = p.add_run()
-        r_tab2._r.append(OxmlElement("w:tab"))
-        r_num = p.add_run(f"({eq_num})")
+        p_eq = tbl.cell(0, 0).paragraphs[0]
+        p_eq.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_eq.paragraph_format.space_before = Pt(3)
+        p_eq.paragraph_format.space_after = Pt(3)
+        p_eq.paragraph_format.line_spacing = 1.15
+        p_eq._p.append(omml_para)
+
+        p_num = tbl.cell(0, 1).paragraphs[0]
+        p_num.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p_num.paragraph_format.space_before = Pt(3)
+        p_num.paragraph_format.space_after = Pt(3)
+        p_num.paragraph_format.line_spacing = 1.15
+        r_num = p_num.add_run(f"({eq_num})")
         _style_docx_run(r_num, ea_font="宋体", latin_font="Times New Roman", pt=11.5)
     else:
+        p = doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(4)
+        p.paragraph_format.space_after = Pt(4)
+        p.paragraph_format.line_spacing = 1.15
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p._p.append(omml_para)
 
@@ -3820,13 +3962,14 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
     abs_plain_chars = sum(len(str(x)) for x in (manuscript.get("abstract_paragraphs") or abs_list))
     abs_line_spacing = 1.12 if abs_plain_chars >= 720 else 1.15
     for ap_src in abs_list:
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        p.paragraph_format.line_spacing = abs_line_spacing
-        p.paragraph_format.first_line_indent = Pt(24)
-        p.paragraph_format.space_before = Pt(0)
-        p.paragraph_format.space_after = Pt(2)
-        _append_rich_latex_to_paragraph(p, str(ap_src), label_map, bib_map, ea_font="宋体", pt=12.0)
+        for ap_chunk in _split_paragraph_chunks(str(ap_src)):
+            p = doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            p.paragraph_format.line_spacing = abs_line_spacing
+            p.paragraph_format.first_line_indent = Pt(24)
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(2)
+            _append_rich_latex_to_paragraph(p, ap_chunk, label_map, bib_map, ea_font="宋体", pt=12.0)
 
     # Keywords line (NO trailing doc.add_page_break(); first body heading uses page_break_before=True)
     kws_src = manuscript.get("keywords_raw_list") or manuscript.get("keywords") or []
@@ -3950,35 +4093,40 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
             _append_rich_latex_to_paragraph(p, title_r, label_map, bib_map, ea_font="黑体", pt=11.0, bold=True)
 
         elif btype == "paragraph":
-            p = doc.add_paragraph()
-            _consume_body_page_break(p)
-            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            p.paragraph_format.line_spacing = 1.25
-            p.paragraph_format.first_line_indent = Pt(24)
-            p.paragraph_format.space_after = Pt(2)
             lead_bold = blk.get("lead_bold")
-            if lead_bold:
-                _style_docx_run(p.add_run(str(lead_bold)), ea_font="黑体", pt=12.0, bold=True)
-            p_src = str(blk.get("raw") if blk.get("raw") is not None else blk.get("text") or "")
-            if p_src:
-                _append_rich_latex_to_paragraph(p, p_src, label_map, bib_map, ea_font="宋体", pt=12.0)
             trail_txt = blk.get("trail_text")
-            if trail_txt:
-                _style_docx_run(p.add_run(str(trail_txt)), ea_font="宋体", pt=12.0)
-
-        elif btype == "list":
-            ordered = bool(blk.get("ordered", True))
-            items_src = blk.get("items_raw") or blk.get("items") or []
-            for li, item_src in enumerate(items_src, start=1):
+            p_src = str(blk.get("raw") if blk.get("raw") is not None else blk.get("text") or "")
+            p_chunks = _split_paragraph_chunks(p_src) if p_src.strip() else ([""] if (lead_bold or trail_txt) else [])
+            for ci_p, chunk_s in enumerate(p_chunks):
                 p = doc.add_paragraph()
                 _consume_body_page_break(p)
                 p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                 p.paragraph_format.line_spacing = 1.25
                 p.paragraph_format.first_line_indent = Pt(24)
-                p.paragraph_format.space_after = Pt(1.5)
-                prefix = f"（{li}）" if ordered else "• "
-                _style_docx_run(p.add_run(prefix), ea_font="宋体", pt=12.0)
-                _append_rich_latex_to_paragraph(p, str(item_src), label_map, bib_map, ea_font="宋体", pt=12.0)
+                p.paragraph_format.space_after = Pt(2)
+                if ci_p == 0 and lead_bold:
+                    _style_docx_run(p.add_run(str(lead_bold)), ea_font="黑体", pt=12.0, bold=True)
+                if chunk_s:
+                    _append_rich_latex_to_paragraph(p, chunk_s, label_map, bib_map, ea_font="宋体", pt=12.0)
+                if ci_p == len(p_chunks) - 1 and trail_txt:
+                    _style_docx_run(p.add_run(str(trail_txt)), ea_font="宋体", pt=12.0)
+
+        elif btype == "list":
+            ordered = bool(blk.get("ordered", True))
+            items_src = blk.get("items_raw") or blk.get("items") or []
+            for li, item_src in enumerate(items_src, start=1):
+                item_chunks = _split_paragraph_chunks(str(item_src))
+                for ci_it, it_chunk in enumerate(item_chunks):
+                    p = doc.add_paragraph()
+                    _consume_body_page_break(p)
+                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                    p.paragraph_format.line_spacing = 1.25
+                    p.paragraph_format.first_line_indent = Pt(24)
+                    p.paragraph_format.space_after = Pt(1.5)
+                    if ci_it == 0:
+                        prefix = f"（{li}）" if ordered else "• "
+                        _style_docx_run(p.add_run(prefix), ea_font="宋体", pt=12.0)
+                    _append_rich_latex_to_paragraph(p, it_chunk, label_map, bib_map, ea_font="宋体", pt=12.0)
 
         elif btype == "equation":
             numbered = bool(blk.get("numbered", True))
@@ -4170,11 +4318,13 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
         p_aih.paragraph_format.space_after = Pt(6)
         p_aih.paragraph_format.keep_with_next = True
         _style_docx_run(p_aih.add_run("AI 工具使用声明"), ea_font="黑体", pt=14.0, bold=True)
-        p_aib = doc.add_paragraph()
-        p_aib.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        p_aib.paragraph_format.line_spacing = 1.25
-        p_aib.paragraph_format.first_line_indent = Pt(24)
-        _append_rich_latex_to_paragraph(p_aib, ai_src, label_map, bib_map, ea_font="宋体", pt=12.0)
+        for ai_chunk in _split_paragraph_chunks(ai_src):
+            p_aib = doc.add_paragraph()
+            p_aib.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            p_aib.paragraph_format.line_spacing = 1.25
+            p_aib.paragraph_format.first_line_indent = Pt(24)
+            p_aib.paragraph_format.space_after = Pt(2)
+            _append_rich_latex_to_paragraph(p_aib, ai_chunk, label_map, bib_map, ea_font="宋体", pt=12.0)
 
         # GB/T 7714 References
         refs_src = manuscript.get("references_raw") or manuscript.get("references") or []
@@ -4234,12 +4384,13 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                     if app_item.get("code"):
                         _add_code_listing_paragraphs(doc, str(app_item["code"]))
                     elif app_item.get("text"):
-                        for ap_p in str(app_item["text"]).split("\n\n"):
-                            if ap_p.strip():
-                                p_tx = doc.add_paragraph()
-                                p_tx.paragraph_format.line_spacing = 1.25
-                                p_tx.paragraph_format.first_line_indent = Pt(24)
-                                _append_rich_latex_to_paragraph(p_tx, ap_p.strip(), label_map, bib_map, ea_font="宋体", pt=12.0)
+                        for ap_p in _split_paragraph_chunks(str(app_item["text"])):
+                            p_tx = doc.add_paragraph()
+                            p_tx.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                            p_tx.paragraph_format.line_spacing = 1.25
+                            p_tx.paragraph_format.first_line_indent = Pt(24)
+                            p_tx.paragraph_format.space_after = Pt(2)
+                            _append_rich_latex_to_paragraph(p_tx, ap_p, label_map, bib_map, ea_font="宋体", pt=12.0)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_docx))
@@ -4374,12 +4525,16 @@ def generate_ai_declaration_docx(
         _style_docx_run(p.add_run(txt), ea_font="黑体", pt=14.0, bold=True)
 
     def _add_body(txt: str) -> None:
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        p.paragraph_format.line_spacing = 1.25
-        p.paragraph_format.first_line_indent = Pt(24)
-        p.paragraph_format.space_after = Pt(3)
-        _style_docx_run(p.add_run(txt), ea_font="宋体", pt=12.0)
+        for chunk in _split_paragraph_chunks(txt):
+            clean_chunk = re.sub(r"[\r\n]+", " ", chunk).strip()
+            if not clean_chunk:
+                continue
+            p = doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            p.paragraph_format.line_spacing = 1.25
+            p.paragraph_format.first_line_indent = Pt(24)
+            p.paragraph_format.space_after = Pt(3)
+            _style_docx_run(p.add_run(clean_chunk), ea_font="宋体", pt=12.0)
 
     def _add_table(caption: str, rows: List[List[str]]) -> None:
         pc = doc.add_paragraph()
@@ -4461,11 +4616,11 @@ def generate_ai_declaration_docx(
     )
     if ctx["editable_fig_count"] > 0:
         stage4_human = (
-            f"逐图核对数值同源性、黑白灰度可读性及 {ctx['editable_fig_count']} 份原生可编辑源件"
+            f"逐图核对数值同源性、黑白灰度可读性及 {ctx['editable_fig_count']} 份原生矢量原图"
             + (f"（绘图模块：{plot_list_txt}）" if plot_list_txt else "")
         )
     else:
-        stage4_human = "逐图核对数值同源性、黑白灰度可读性与可编辑源件完整性"
+        stage4_human = "逐图核对数值同源性、黑白灰度可读性与矢量原图完整性"
 
     if ctx["has_ledger"] and ctx["has_refs_ledger"]:
         stage5_human = "逐段审校逻辑推导，并对照程序实算结果汇总与原始参考文献逐项复核全部量化指标与著录信息"
@@ -4715,6 +4870,29 @@ def _is_code_listing_paragraph(p: Any, in_appendix: bool) -> bool:
     return False
 
 
+def _is_equation_layout_table(tbl: Any) -> bool:
+    """Detect a 1x2 borderless equation-numbering layout table emitted by _add_display_equation_paragraph."""
+    if len(tbl.rows) != 1 or len(tbl.columns) != 2:
+        return False
+    if tbl._tbl.xpath(".//*[local-name()='tblHeader']"):
+        return False
+    c0_has_math = bool(tbl.cell(0, 0)._tc.xpath(".//*[local-name()='oMathPara' or local-name()='oMath']"))
+    c1_txt = tbl.cell(0, 1).text.strip()
+    return c0_has_math and (not c1_txt or bool(re.fullmatch(r"\(\d+\)", c1_txt)))
+
+
+def _unique_row_cells(row: Any) -> List[Any]:
+    """Return distinct _tc-backed cell objects in a table row (deduplicating horizontal merges)."""
+    out: List[Any] = []
+    seen: set[int] = set()
+    for cell in row.cells:
+        cid = id(cell._tc)
+        if cid not in seen:
+            seen.add(cid)
+            out.append(cell)
+    return out
+
+
 def audit_word_docx(
     docx_path: pathlib.Path,
     source_stats: Optional[Dict[str, Any]] = None,
@@ -4724,6 +4902,8 @@ def audit_word_docx(
     Blocks on:
       - WORD_NO_OMML: source has display equations but Word contains 0 m:oMath nodes
       - WORD_TABULARX_LEAK: leaked tabularx/tabular column specs (p1.9cm, >{, arraybackslash, l c r Y)
+      - WORD_LONGTABLE_CONTROL_LEAK: leaked longtable continuation markers ('续表', '续下页', 'Continued') or repeated header rows in data rows
+      - WORD_JUSTIFY_SOFT_BREAK: non-page <w:br/> inside justified (w:jc='both') paragraph tearing last-line CJK spacing
       - WORD_RAW_BACKSLASH: any residual '\\' outside appendix code listings (incl. \\ , \\{, \\cmd, \\\"o)
       - WORD_RAW_ENV_KEYWORD: leaked LaTeX environment names (cases, aligned, threeparttable, tabular, enumerate, theorem, proof, table[)
       - WORD_UNRESOLVED_XREF: unresolved labels/citations ([tab:...], (eq:...), [ref1], 表 support_files)
@@ -4744,6 +4924,8 @@ def audit_word_docx(
     omath_para_count = 0
     empty_mr_cell_count = 0
     tbl_header_count = 0
+    justify_soft_break_hits = 0
+    longtable_leak_hits = 0
     omml_texts: List[Tuple[str, str]] = []
     try:
         with zipfile.ZipFile(str(docx_path), "r") as zf:
@@ -4764,6 +4946,21 @@ def audit_word_docx(
             mt_str = "".join(t.text or "" for t in om.xpath(".//*[local-name()='t']"))
             if mt_str:
                 omml_texts.append((f"omath#{oi}", mt_str))
+        # Block non-page <w:br/> soft line breaks inside JUSTIFY (w:jc[@w:val='both']) paragraphs
+        for p_el in root_xml.xpath("//*[local-name()='p']"):
+            jc_vals = p_el.xpath("./*[local-name()='pPr']/*[local-name()='jc']/@*[local-name()='val']")
+            if "both" not in jc_vals:
+                continue
+            soft_brs = p_el.xpath(
+                ".//*[local-name()='br' and not(@*[local-name()='type']='page') and not(@*[local-name()='type']='column')]"
+            )
+            if soft_brs:
+                justify_soft_break_hits += len(soft_brs)
+                p_snip = "".join(t.text or "" for t in p_el.xpath(".//*[local-name()='t']"))[:48]
+                errors.append(
+                    f"WORD_JUSTIFY_SOFT_BREAK: justified paragraph (w:jc='both') contains {len(soft_brs)} "
+                    f"non-page <w:br/> soft line break(s) causing torn spacing in '{p_snip}'"
+                )
     except Exception as exc:
         errors.append(f"WORD_XML_CORRUPT: cannot parse word/document.xml ({exc})")
 
@@ -4865,14 +5062,40 @@ def audit_word_docx(
         is_ref_line = in_references and bool(re.match(r"^\[\d+\]\s", t_strip))
         _audit_text_unit(loc, t_strip, is_code=is_code, is_ref=is_ref_line)
 
-    # Audit every table cell and count data tables vs algorithm boxes
+    # Audit every table cell and count data tables vs algorithm boxes / equation layout tables
+    longtable_ctrl_re = re.compile(r"(?:续表|续下页|续上页|\bContinued\b)", re.I)
     data_table_count = 0
     for ti, tbl in enumerate(doc.tables, start=1):
         first_cell_txt = tbl.rows[0].cells[0].text.strip() if (tbl.rows and tbl.rows[0].cells) else ""
         is_alg_box = (len(tbl.columns) == 1) and first_cell_txt.startswith("算法")
-        if not is_alg_box:
+        is_eq_box = _is_equation_layout_table(tbl)
+        if not is_alg_box and not is_eq_box:
             data_table_count += 1
-        else:
+            if len(tbl.rows) >= 2:
+                hdr0_cells = tuple(
+                    re.sub(r"\s+", " ", c.text.strip()) for c in _unique_row_cells(tbl.rows[0])
+                )
+                has_hdr0 = any(hdr0_cells)
+                for ri_lt, row_lt in enumerate(tbl.rows[1:], start=2):
+                    cur_cells = tuple(
+                        re.sub(r"\s+", " ", c.text.strip()) for c in _unique_row_cells(row_lt)
+                    )
+                    row_joined = " ".join(x for x in cur_cells if x)
+                    if not row_joined:
+                        continue
+                    if longtable_ctrl_re.search(row_joined):
+                        longtable_leak_hits += 1
+                        errors.append(
+                            f"WORD_LONGTABLE_CONTROL_LEAK(tab#{ti}[row {ri_lt}]): leaked longtable "
+                            f"continuation marker in data row: '{row_joined[:48]}'"
+                        )
+                    elif has_hdr0 and cur_cells == hdr0_cells:
+                        longtable_leak_hits += 1
+                        errors.append(
+                            f"WORD_LONGTABLE_CONTROL_LEAK(tab#{ti}[row {ri_lt}]): repeated table header row "
+                            f"leaked into data body: '{row_joined[:48]}'"
+                        )
+        elif is_alg_box:
             alg_lines: List[Tuple[int, str]] = []
             for ri_a, row_a in enumerate(tbl.rows[1:], start=2):
                 txt_a = row_a.cells[0].text.strip() if row_a.cells else ""
@@ -4942,6 +5165,8 @@ def audit_word_docx(
         "data_table_count": data_table_count,
         "backslash_count": backslash_hits,
         "tabularx_leak_count": tabularx_leak_hits,
+        "longtable_control_leak_count": longtable_leak_hits,
+        "justify_soft_break_count": justify_soft_break_hits,
         "code_collapsed_count": code_collapsed_hits,
         "errors": errors[:30],
         "warnings": warnings[:20],

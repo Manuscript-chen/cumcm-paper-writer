@@ -108,6 +108,7 @@ SKILL_JARGON_TERMS = (
     "track_a_", "track_b_", "CUMCM_SKILL", "清洗底座",
     "只读体检", "只读扫描", "程序化断言", "零触边",
     "verify_red_team", "pre_submit_red_team", "skill-scripts-dir", "skill_scripts_dir",
+    "动态布尔掩码", "配图防撞", "负零格式化", "黑白灰度稿", "双格式成稿", "色表极性",
 )
 SKILL_JARGON_REGEXES = (
     re.compile(r"(?<!沙)盒约束"),
@@ -2041,24 +2042,52 @@ def audit_tex(
     m_ml = META_LEAK_RE.search(clean)
     if m_ml:
         errors.append(f"META_LEAK: Placeholder pattern '{m_ml.group(0)}' present.")
-    # Internal skill-pipeline jargon / script-name leak check across body & appendix
-    clean_jargon = clean.replace(r"\_", "_")
-    jargon_hits = []
-    for jterm in SKILL_JARGON_TERMS:
-        if jterm.isascii():
-            if re.search(re.escape(jterm), clean_jargon, re.I):
-                jargon_hits.append(jterm)
-        else:
-            if jterm in clean_jargon:
-                jargon_hits.append(jterm)
-    for jpat in SKILL_JARGON_REGEXES:
-        jm = jpat.search(clean_jargon)
-        if jm:
-            jargon_hits.append(jm.group(0))
+    # Internal skill-pipeline jargon / script-name leak check across body, appendix & word_export/ai_declaration.docx
+    def _find_skill_jargon_hits(raw_txt: str):
+        norm_txt = raw_txt.replace(r"\_", "_")
+        hits = []
+        for jterm in SKILL_JARGON_TERMS:
+            if jterm.isascii():
+                if re.search(re.escape(jterm), norm_txt, re.I):
+                    hits.append(jterm)
+            else:
+                if jterm in norm_txt:
+                    hits.append(jterm)
+        for jpat in SKILL_JARGON_REGEXES:
+            jm = jpat.search(norm_txt)
+            if jm:
+                hits.append(jm.group(0))
+        return hits
+
+    jargon_hits = _find_skill_jargon_hits(clean)
     if jargon_hits:
         errors.append(
             f"SKILL_JARGON_LEAK: Internal workflow jargon or script/ledger name(s) leaked into paper ({len(jargon_hits)}): {jargon_hits[:8]}"
         )
+    ai_docx_path = os.path.join(tex_dir, "word_export", "ai_declaration.docx")
+    if os.path.isfile(ai_docx_path):
+        try:
+            import xml.etree.ElementTree as _ET
+            import zipfile as _zf
+
+            with _zf.ZipFile(ai_docx_path, "r") as zf_ai:
+                xml_bytes = zf_ai.read("word/document.xml")
+            ai_root = _ET.fromstring(xml_bytes)
+            para_lines = []
+            for el in ai_root.iter():
+                if el.tag.endswith("}p") or el.tag == "p":
+                    ptxt = "".join(t.text or "" for t in el.iter() if t.tag.endswith("}t") or t.tag == "t")
+                    if ptxt:
+                        para_lines.append(ptxt)
+            ai_docx_text = "\n".join(para_lines)
+            ai_jargon_hits = _find_skill_jargon_hits(ai_docx_text)
+            if ai_jargon_hits:
+                errors.append(
+                    f"SKILL_JARGON_LEAK: Internal workflow jargon or internal file name(s) leaked into "
+                    f"word_export/ai_declaration.docx ({len(ai_jargon_hits)}): {ai_jargon_hits[:8]}"
+                )
+        except Exception:
+            pass
     # 04_code/ hardcoded private path, external Skill dependency, modeling integrity, solver timeout & appendix checks
     errors.extend(audit_code_private_paths(tex_dir))
     errors.extend(audit_code_skill_dependencies(tex_dir))

@@ -1345,6 +1345,54 @@ def run_paper_auditor_tests(tmp_root, results):
     ) and ("$$" not in ms_txt) and ("-0.0000" not in ms_txt) and ("-0.0 " not in ms_txt) and ("\\%\\%" not in ms_txt)
     results.append(("cumcm_pipeline_init: EXPORT_TABLE_MATH_MINUS_SCI", ms_ok, ms_txt.splitlines()[9] if len(ms_txt.splitlines()) > 9 else ""))
 
+    # 36. Iter7 audits: expanded SKILL_JARGON_TERMS + word_export/ai_declaration.docx XML scan
+    _, tp_jg7 = _setup_clean_case(
+        tmp_root,
+        "audit_SKILL_JARGON_ITER7_TEX",
+        extra_body=(
+            "本节引入动态布尔掩码、配图防撞与负零格式化处理，经黑白灰度稿与色表极性复查后输出双格式成稿。\n"
+        ),
+    )
+    rc, out = _run_audit(tp_jg7)
+    jg7_ok = (
+        rc != 0
+        and "SKILL_JARGON_LEAK" in out
+        and all(
+            tok in out
+            for tok in ("动态布尔掩码", "配图防撞", "负零格式化", "黑白灰度稿", "双格式成稿", "色表极性")
+        )
+    )
+    results.append(("audit_cumcm_paper: SKILL_JARGON_LEAK_ITER7_TEX", jg7_ok, f"rc={rc}"))
+
+    cdir_aid_bad, tp_aid_bad = _setup_clean_case(tmp_root, "audit_SKILL_JARGON_AI_DOCX_BAD")
+    from docx import Document as _DocxIter7
+    ai_bad_p = os.path.join(cdir_aid_bad, "word_export", "ai_declaration.docx")
+    os.makedirs(os.path.dirname(ai_bad_p), exist_ok=True)
+    d_aid_bad = _DocxIter7()
+    d_aid_bad.add_paragraph("人工智能工具使用情况说明")
+    d_aid_bad.add_paragraph("辅助完成配图防撞与双格式成稿检查，并对照 verified_ledger.json 与 verified_refs.json 核验。")
+    d_aid_bad.save(ai_bad_p)
+    rc, out = _run_audit(tp_aid_bad)
+    aid_bad_ok = (
+        rc != 0
+        and "SKILL_JARGON_LEAK" in out
+        and "ai_declaration.docx" in out
+        and all(tok in out for tok in ("配图防撞", "双格式成稿", "verified_ledger.json", "verified_refs.json"))
+    )
+    results.append(("audit_cumcm_paper: SKILL_JARGON_AI_DOCX_LEAK", aid_bad_ok, f"rc={rc}"))
+
+    cdir_aid_ok, tp_aid_ok = _setup_clean_case(tmp_root, "audit_SKILL_JARGON_AI_DOCX_SAFE")
+    import cumcm_build_paper as _cbp_aid
+    ai_ok_p = pathlib.Path(cdir_aid_ok) / "word_export" / "ai_declaration.docx"
+    _cbp_aid.generate_ai_declaration_docx(
+        title="纯净声明测试论文",
+        summary_text="本参赛队使用人工智能工具辅助代码调试与语法检查。\n核心建模与求解结论均由队员独立复跑确认。",
+        out_docx=ai_ok_p,
+        project_dir=pathlib.Path(cdir_aid_ok),
+    )
+    rc, out = _run_audit(tp_aid_ok)
+    results.append(("audit_cumcm_paper: SKILL_JARGON_AI_DOCX_CLEAN_SAFE", rc == 0 and "SKILL_JARGON_LEAK" not in out, f"rc={rc}"))
+
 
 def run_render_figure_tests(tmp_root, results):
     svg_dir = os.path.join(tmp_root, "render_tests")
@@ -2082,6 +2130,165 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
         "cumcm_build_paper: WORD_KEEPNEXT_MINUS_SUPCITE_APP_AI",
         hdr_keepnext_ok and minus_ok and sup_cite_ok and app_dedup_ok and ai6_clean_ok,
         f"kn={hdr_keepnext_ok}, minus={minus_ok}, sup={sup_cite_ok}, app={app_dedup_ok}, ai_clean={ai6_clean_ok}",
+    ))
+
+    # 9d. Iter7 Word fixes: longtable control stripping + WORD_LONGTABLE_CONTROL_LEAK,
+    #     JUSTIFY soft-break elimination + WORD_JUSTIFY_SOFT_BREAK, OMML \top transpose & 2-col equation table
+    i7_dir = pathlib.Path(tmp_root) / "iter7_word_fixes"
+    i7_dir.mkdir(parents=True, exist_ok=True)
+    i7_tex = i7_dir / "main.tex"
+    i7_tex.write_text(
+        "\\documentclass{cumcm}\n"
+        "\\title{Iter7 长表控制区、软换行与转置公式回归测试}\n"
+        "\\keywords{长表剥离 \\quad 两端对齐 \\quad 转置公式}\n"
+        "\\begin{document}\n"
+        "\\begin{abstract}\n"
+        "本文验证长表控制区剥离、两端对齐段落拆分、转置符号映射与长公式编号保护。\n"
+        "\\end{abstract}\n"
+        "\\section{符号说明}\n"
+        "\\begin{longtable}{c p{4cm} c}\n"
+        "  \\caption{核心符号长表}\\label{tab:sym7} \\\\\n"
+        "  \\toprule\n"
+        "  符号 & 含义 & 单位 \\\\\n"
+        "  \\midrule\n"
+        "  \\endfirsthead\n"
+        "  \\multicolumn{3}{r}{\\footnotesize 续表\\ref{tab:sym7}} \\\\\n"
+        "  \\toprule\n"
+        "  符号 & 含义 & 单位 \\\\\n"
+        "  \\midrule\n"
+        "  \\endhead\n"
+        "  \\midrule\n"
+        "  \\multicolumn{3}{r}{\\footnotesize （续下页）} \\\\\n"
+        "  \\endfoot\n"
+        "  \\bottomrule\n"
+        "  \\endlastfoot\n"
+        "  $\\mathbf{x}$ & 状态决策向量 & — \\\\\n"
+        "  $\\mathbf{c}(\\mathbf{x})$ & 阻抗映射向量 & $\\mathrm{s}$ \\\\\n"
+        "\\end{longtable}\n"
+        "\\section{模型建立}\n"
+        "第一段说明模型背景与假设边界。\\\\第二段给出式\\eqref{eq:vi7}与式\\eqref{eq:long7}。\n"
+        "\\begin{equation}\n"
+        "  \\mathbf{c}(\\mathbf{x}^*)^\\top (\\mathbf{x} - \\mathbf{x}^*) + \\mathbf{u}^{\\top} \\mathbf{v} + \\mathbf{w}^{\\mathrm{T}} \\mathbf{z} \\ge 0 \\label{eq:vi7}\n"
+        "\\end{equation}\n"
+        "\\begin{equation}\n"
+        "  I_3 = \\frac{1}{Q_{\\mathrm{tot}}} \\left[\\sum_{a \\in \\mathcal{A}_1} x_a t_a + \\sum_{a \\in \\mathcal{A}_2} x_a d_a^{\\mathrm{sig}} + \\sum_{a \\in \\mathcal{A}_3} x_a d_a^{\\mathrm{fric}} + \\sum_{m \\in \\mathcal{M}} v_m d_m^{\\mathrm{gate}}\\right] \\label{eq:long7}\n"
+        "\\end{equation}\n"
+        "\\aideclaration{\n"
+        "本次建模过程中，参赛队将人工智能辅助工具限定于规范范围内：\n\n"
+        "（1）\\textbf{文献核查}：核对公开标准条款与页码。\n\n"
+        "（2）\\textbf{代码调试}：辅助优化数值求解并独立复跑验证。\n"
+        "}\n"
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem{r1} 张三. 交通均衡分析[M]. 北京: 科学出版社, 2001.\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    i7_ms = cbp.parse_latex_manuscript(i7_tex)
+    i7_docx = i7_dir / "main.docx"
+    i7_ai_docx = i7_dir / "ai_declaration.docx"
+    cbp.generate_word_manuscript(i7_ms, i7_docx)
+    cbp.generate_ai_declaration_docx(
+        title=i7_ms["title"],
+        summary_text=i7_ms.get("ai_declaration", ""),
+        out_docx=i7_ai_docx,
+        project_dir=i7_dir,
+        manuscript=i7_ms,
+    )
+    i7_wa = cbp.audit_word_docx(i7_docx, source_stats=i7_ms["source_stats"])
+    i7_doc = _DocxDoc(str(i7_docx))
+    with _zf.ZipFile(str(i7_docx), "r") as zf_i7:
+        i7_root = _et.fromstring(zf_i7.read("word/document.xml"))
+    with _zf.ZipFile(str(i7_ai_docx), "r") as zf_i7a:
+        i7a_root = _et.fromstring(zf_i7a.read("word/document.xml"))
+
+    # 9d-1: longtable stripped cleanly (3 rows total: 1 header + 2 data rows; 0 续表/续下页/duplicate header)
+    lt_tbl = i7_doc.tables[0]
+    lt_all_txt = "\n".join(c.text for r in lt_tbl.rows for c in r.cells)
+    lt_clean_ok = (
+        i7_wa["passed"]
+        and i7_wa["data_table_count"] == 1
+        and i7_wa["longtable_control_leak_count"] == 0
+        and len(lt_tbl.rows) == 3
+        and ("续表" not in lt_all_txt)
+        and ("续下页" not in lt_all_txt)
+    )
+    results.append((
+        "cumcm_build_paper: WORD_LONGTABLE_STRIP_CLEAN",
+        lt_clean_ok,
+        f"passed={i7_wa['passed']}, rows={len(lt_tbl.rows)}, data_tabs={i7_wa['data_table_count']}",
+    ))
+
+    # 9d-2: ZERO non-page <w:br/> inside JUSTIFY paragraphs in BOTH main.docx & ai_declaration.docx
+    i7_just_br = [
+        p for p in i7_root.xpath("//*[local-name()='p']")
+        if "both" in p.xpath("./*[local-name()='pPr']/*[local-name()='jc']/@*[local-name()='val']")
+        and p.xpath(".//*[local-name()='br' and not(@*[local-name()='type']='page')]")
+    ]
+    i7a_just_br = [
+        p for p in i7a_root.xpath("//*[local-name()='p']")
+        if "both" in p.xpath("./*[local-name()='pPr']/*[local-name()='jc']/@*[local-name()='val']")
+        and p.xpath(".//*[local-name()='br' and not(@*[local-name()='type']='page')]")
+    ]
+    i7_ai_paras = [p.text for p in i7_doc.paragraphs if "（1）文献核查" in p.text or "（2）代码调试" in p.text]
+    i7_split_ok = (
+        i7_wa["justify_soft_break_count"] == 0
+        and len(i7_just_br) == 0
+        and len(i7a_just_br) == 0
+        and len(i7_ai_paras) == 2
+    )
+    results.append((
+        "cumcm_build_paper: WORD_JUSTIFY_SPLIT_NO_SOFT_BREAK",
+        i7_split_ok,
+        f"main_br={len(i7_just_br)}, ai_br={len(i7a_just_br)}, ai_split={len(i7_ai_paras)}",
+    ))
+
+    # 9d-3: OMML \top -> ⊤ (for ^\top and ^{\top}) + ^{\mathrm{T}} -> T + 2-col borderless right-aligned eq table
+    sup_texts_i7 = [
+        "".join(t.text or "" for t in s.xpath(".//*[local-name()='t']"))
+        for s in i7_root.xpath("//*[local-name()='sSup']/*[local-name()='sup']")
+    ]
+    eq_tbls_i7 = [t for t in i7_doc.tables if cbp._is_equation_layout_table(t)]
+    eq_tbl_ok = (
+        len(eq_tbls_i7) == 2
+        and eq_tbls_i7[0].cell(0, 1).text.strip() == "(1)"
+        and eq_tbls_i7[1].cell(0, 1).text.strip() == "(2)"
+        and eq_tbls_i7[1].cell(0, 1).paragraphs[0].alignment == _WD_ALIGN.RIGHT
+        and eq_tbls_i7[1].cell(0, 0).paragraphs[0].alignment == _WD_ALIGN.CENTER
+        and len(eq_tbls_i7[1].cell(0, 1)._tc.xpath(".//*[local-name()='vAlign' and @*[local-name()='val']='center']")) == 1
+    )
+    top_ok = (sup_texts_i7.count("⊤") >= 2) and ("T" in sup_texts_i7)
+    results.append((
+        "cumcm_build_paper: WORD_OMML_TOP_AND_EQ_TABLE",
+        top_ok and eq_tbl_ok,
+        f"top_cnt={sup_texts_i7.count('⊤')}, has_T={'T' in sup_texts_i7}, eq_tbls={len(eq_tbls_i7)}",
+    ))
+
+    # 9d-4: Negative tests — audit_word_docx MUST block WORD_LONGTABLE_CONTROL_LEAK & WORD_JUSTIFY_SOFT_BREAK
+    bad7_docx = i7_dir / "bad_iter7.docx"
+    bd7 = _DocxDoc()
+    bd7.add_paragraph("摘  要")
+    p_jbr = bd7.add_paragraph()
+    p_jbr.alignment = _WD_ALIGN.JUSTIFY
+    p_jbr.add_run("第一行在两端对齐段落内强制软换行\n导致末行汉字撕裂拉伸。")
+    t_lt_bad = bd7.add_table(rows=5, cols=3)
+    t_lt_bad.cell(0, 0).text, t_lt_bad.cell(0, 1).text, t_lt_bad.cell(0, 2).text = "符号", "含义", "单位"
+    t_lt_bad.cell(1, 0).text = "续表1"
+    t_lt_bad.cell(2, 0).text, t_lt_bad.cell(2, 1).text, t_lt_bad.cell(2, 2).text = "符号", "含义", "单位"
+    t_lt_bad.cell(3, 0).text = "（续下页）"
+    t_lt_bad.cell(4, 0).text, t_lt_bad.cell(4, 1).text, t_lt_bad.cell(4, 2).text = "x", "决策变量", "—"
+    bd7.add_paragraph("AI 工具使用声明")
+    bd7.save(str(bad7_docx))
+    bad7_wa = cbp.audit_word_docx(bad7_docx)
+    bad7_errs = " | ".join(bad7_wa["errors"])
+    results.append((
+        "cumcm_build_paper: WORD_AUDIT_BLOCKS_LONGTABLE_AND_JUSTIFY_BR",
+        (not bad7_wa["passed"])
+        and ("WORD_LONGTABLE_CONTROL_LEAK" in bad7_errs)
+        and ("WORD_JUSTIFY_SOFT_BREAK" in bad7_errs)
+        and bad7_wa["longtable_control_leak_count"] >= 3
+        and bad7_wa["justify_soft_break_count"] >= 1,
+        f"lt={bad7_wa['longtable_control_leak_count']}, jbr={bad7_wa['justify_soft_break_count']}",
     ))
 
     # 10. Iter3-Scripts plot_kit upgrades: TEXT_OVER_LINE_SEGMENT, DATA_CLIPPED_YLIM, RAW_ASCII_MATH_LABEL
@@ -2867,6 +3074,67 @@ def run_modeling_integrity_tests(tmp_root, results):
             "verify_integrity P6: LEDGERED_AND_FILTERED_SAFE",
             rc6_ok == 0 and rc6_aud_ok == 0 and "UNLEDGERED_ENTITY_COUNT" not in out6_ok,
             f"vmi_rc={rc6_ok}, aud_rc={rc6_aud_ok}",
+        )
+    )
+
+    # --- Probe 7: Stale Result Timestamps Warning (STALE_RESULT_TIMESTAMPS) ---
+    import time as _time
+    now_ts = _time.time()
+
+    p7_stale, tp_p7s = _setup_clean_case(tmp_root, "vmi_p7_stale_timestamps")
+    py_s1 = os.path.join(p7_stale, "04_code", "src", "solve_s1.py")
+    led_p7 = os.path.join(p7_stale, "verified_ledger.json")
+    csv_p7 = os.path.join(p7_stale, "04_code", "results", "summary.csv")
+    _write(py_s1, "def solve():\n    return 86.5\n")
+    _write(
+        led_p7,
+        json.dumps(
+            {
+                "entries": [
+                    {"key": "opt_eff", "value": 86.5, "source_script": "04_code/src/solve_s1.py", "kind": "simulated"},
+                    {"key": "gain_pct", "value": 4.2, "source_script": "04_code/src/solve_s1.py", "kind": "simulated"},
+                ]
+            },
+            ensure_ascii=False,
+        ),
+    )
+    _write(csv_p7, "group,val,err\nbase,12.50,0.12\nctrl,14.30,0.15\n")
+    os.utime(led_p7, (now_ts - 400, now_ts - 400))
+    os.utime(csv_p7, (now_ts - 350, now_ts - 350))
+    os.utime(py_s1, (now_ts, now_ts))
+    rc7_s, out7_s = _run_vmi(p7_stale)
+    rc7_aud, out7_aud = _run_audit(tp_p7s)
+    results.append(
+        (
+            "verify_integrity P7: STALE_RESULT_TIMESTAMPS_WARN",
+            rc7_s == 0
+            and "[WARN]  STALE_RESULT_TIMESTAMPS" in out7_s
+            and rc7_aud == 0
+            and "STALE_RESULT_TIMESTAMPS" in out7_aud,
+            f"vmi_rc={rc7_s}, aud_rc={rc7_aud}",
+        )
+    )
+
+    p7_ok = os.path.join(tmp_root, "vmi_p7_fresh_and_plot_excluded")
+    py_ok = os.path.join(p7_ok, "04_code", "src", "solve_s1.py")
+    py_plot = os.path.join(p7_ok, "04_code", "src", "plot_figures.py")
+    led_ok = os.path.join(p7_ok, "verified_ledger.json")
+    csv_ok = os.path.join(p7_ok, "04_code", "results", "summary.csv")
+    _write(py_ok, "def solve():\n    return 86.5\n")
+    _write(py_plot, "def plot():\n    pass\n")
+    _write(led_ok, json.dumps({"entries": [{"key": "a", "value": 1, "source_script": "04_code/src/solve_s1.py", "kind": "simulated"}]}))
+    _write(csv_ok, "k,v\na,1\n")
+    os.utime(py_ok, (now_ts - 300, now_ts - 300))
+    os.utime(led_ok, (now_ts - 200, now_ts - 200))
+    os.utime(csv_ok, (now_ts - 200, now_ts - 200))
+    # plot_*.py modified MUCH later must be excluded and emit zero warning
+    os.utime(py_plot, (now_ts + 500, now_ts + 500))
+    rc7_ok, out7_ok = _run_vmi(p7_ok)
+    results.append(
+        (
+            "verify_integrity P7: FRESH_AND_PLOT_EXCLUDED_SAFE",
+            rc7_ok == 0 and "STALE_RESULT_TIMESTAMPS" not in out7_ok,
+            f"rc={rc7_ok}",
         )
     )
 
