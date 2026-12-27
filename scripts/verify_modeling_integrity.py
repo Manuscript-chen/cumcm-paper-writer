@@ -6,7 +6,7 @@ Designed to catch structural discrepancies between Stage 4 solver code, exported
 LaTeX tables, main paper prose, and error-propagation claims both immediately at
 Stage 4 (before figure generation) and during Stage 6 final auditing.
 
-Five Core Integrity Probes:
+Eight Core Integrity Probes:
   1. AST Algorithm Call-Graph & Hardcoded Coordinate-Window Detection
      (HARDCODED_WINDOW_SUSPECT / SOLVER_CALLGRAPH_ORPHAN)
   2. Multi-Mechanism Ablation Coupled-Gate Detection
@@ -18,6 +18,10 @@ Five Core Integrity Probes:
   5. Stage-4 Integrity Manifest Contract Verification & Recorder API/CLI
      (04_code/integrity_manifest.json -> INTEGRITY_MANIFEST_FAILED /
       INTEGRITY_MANIFEST_INVALID / INTEGRITY_MANIFEST_MISSING)
+  6. Unledgered Entity Total-Count Assertions (UNLEDGERED_ENTITY_COUNT)
+  7. Stale Solver-to-Result Timestamp Check (STALE_RESULT_TIMESTAMPS)
+  8. Hardcoded Zero-Violation & Zero Dual-Bound CSV Guards
+     (HARDCODED_ZERO_VIOLATION / ZERO_DUAL_BOUND_CSV)
 
 CLI Usage:
     python scripts/verify_modeling_integrity.py verify <project_dir>
@@ -245,6 +249,43 @@ ENTITY_REF_PREFIX_RE = re.compile(r"(?:第|图|表|式|公式|节|章|附录|附
 ENTITY_POST_NUM_EXCLUDE_RE = re.compile(r"^(?:\.\d|\\%|%|倍|年|月|日|小时|分钟|秒|mm|cm|km|kg|m/s|kW|MW|hPa)", re.I)
 CSV_ID_COL_RE = re.compile(r"^(?:id|idx|index|no|row|num|seq|k|i|j|layer|编号|序号|层号|行号)$", re.I)
 APPENDIX_TABLE_FILE_RE = re.compile(r"(?:app_|appendix|cab\d+|layout|detail|pred_part)", re.I)
+
+# Probe 8: Hardcoded zero violation counters & escaped zero dual lower bounds in CSVs
+VIOLATION_KEY_RE = re.compile(
+    r"(?:^|_)(?:"
+    r"(?:bound|constraint|feasib\w*|conserv\w*|cap\w*|box|limit|domain|range|sla|soc|thermal|power|flow)_?violations?(?:_count|_num|_cnt)?|"
+    r"violations?(?:_count|_num|_cnt)?|"
+    r"(?:n|num)_violations?|"
+    r"infeasible(?:_count|_num|_cnt|_cases|_trials|_steps)?|"
+    r"(?:n|num)_infeasible|"
+    r"out_of_bounds?(?:_count|_num|_cnt)?|"
+    r"bound_breach(?:es)?(?:_count)?"
+    r")$",
+    re.I,
+)
+MC_OR_VALIDATION_CUE_RE = re.compile(
+    r"(?:^|_)(?:rng|random|default_rng|n_trials|n_sim|n_mc|monte_carlo|bootstrap|"
+    r"validate|validation|verify|integrity_manifest|record_integrity_check|simulate|check_feasib)(?:$|_)",
+    re.I,
+)
+DUAL_BOUND_COL_RE = re.compile(
+    r"(?:dual_bound|dual_lb|lower_bound|lb_l1|mip_bound|best_bound|relax_lb|lp_lb)",
+    re.I,
+)
+EXPLICIT_DUAL_BOUND_COL_RE = re.compile(
+    r"(?:dual_bound|dual_lb|lb_l1|mip_bound|best_bound|relax_lb|lp_lb)",
+    re.I,
+)
+NON_DUAL_LOWER_BOUND_RE = re.compile(
+    r"(?:^|_)(?:ci|conf|confidence|p0?5|q0?5|quantile|param|var|box|x|y|z|temp|price|cost|speed|demand|flow)_lower_bound",
+    re.I,
+)
+PRIMAL_OBJ_COL_RE = re.compile(
+    r"(?:^|_)(?:obj|objective|primal|opt_val|best_val|best_obj|incumbent|upper_bound|ub|"
+    r"l1_dev|l2_dev|dev|cost|loss|profit|revenue|z_opt|f_opt|sol_val|gap_ub)(?:$|_)",
+    re.I,
+)
+DUAL_GENERIC_TOKENS = {"dual", "bound", "lb", "lower", "mip", "best", "relax", "lp"}
 
 
 def _utc_now_iso() -> str:
@@ -2093,6 +2134,417 @@ def probe_stale_result_timestamps(
 
 
 # ---------------------------------------------------------------------------
+# Probe 8: Hardcoded Zero-Violation & Escaped Zero Dual-Bound CSV Guards
+# ---------------------------------------------------------------------------
+
+def _is_hardcoded_zero_expr(node: ast.AST) -> bool:
+    """Return True iff AST node is a literal numeric zero (0, 0.0, int(0), float(0)), excluding bool."""
+    if isinstance(node, ast.Constant):
+        return (
+            not isinstance(node.value, bool)
+            and isinstance(node.value, (int, float))
+            and node.value == 0
+        )
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return _is_hardcoded_zero_expr(node.operand)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("int", "float")
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return _is_hardcoded_zero_expr(node.args[0])
+    return False
+
+
+def _is_empty_input_guard_test(test: ast.AST) -> bool:
+    """Detect simple emptiness early-return guards like `if not items:` or `if len(x) == 0:`."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return True
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+        op = test.ops[0]
+        if isinstance(op, (ast.Eq, ast.LtE)):
+            if _is_hardcoded_zero_expr(test.comparators[0]):
+                lhs = test.left
+                if isinstance(lhs, ast.Call) and isinstance(lhs.func, ast.Name) and lhs.func.id == "len":
+                    return True
+                if isinstance(lhs, ast.Attribute) and lhs.attr == "size":
+                    return True
+                if isinstance(lhs, ast.Name) and lhs.id.lower() in {"n", "m", "count", "cnt", "size", "length", "n_items", "n_rows"}:
+                    return True
+    return False
+
+
+def _collect_scope_mutations(
+    stmts: Sequence[ast.stmt],
+) -> Tuple[Set[Tuple[str, str]], Set[Tuple[str, str]], bool]:
+    """Collect mutated (var, key) subscripts, (var, attr) attributes, and MC/validation cues in a scope."""
+    mut_keys: Set[Tuple[str, str]] = set()
+    mut_attrs: Set[Tuple[str, str]] = set()
+    has_cue = False
+
+    def _visit(node: ast.AST) -> None:
+        nonlocal has_cue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(node, ast.Name) and MC_OR_VALIDATION_CUE_RE.search(node.id):
+            has_cue = True
+        elif isinstance(node, ast.Attribute) and MC_OR_VALIDATION_CUE_RE.search(node.attr):
+            has_cue = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "integrity_manifest" in node.value:
+            has_cue = True
+
+        targets: List[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) and node.target is not None:
+            targets = [node.target]
+
+        for tgt in targets:
+            if (
+                isinstance(tgt, ast.Subscript)
+                and isinstance(tgt.value, ast.Name)
+                and isinstance(tgt.slice, ast.Constant)
+                and isinstance(tgt.slice.value, str)
+            ):
+                mut_keys.add((tgt.value.id, tgt.slice.value))
+            elif isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name):
+                mut_attrs.add((tgt.value.id, tgt.attr))
+
+        for ch in ast.iter_child_nodes(node):
+            _visit(ch)
+
+    for st in stmts:
+        _visit(st)
+    return mut_keys, mut_attrs, has_cue
+
+
+def probe_hardcoded_zero_violations(
+    project_dir: pathlib.Path,
+    modules: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[List[str], List[str], Dict[str, Any]]:
+    """Probe 8a: Block violation/out-of-bounds counter keys hardcoded to literal 0 in dicts/kwargs."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    if modules is None:
+        modules, pwarns = _parse_code_modules(project_dir)
+        warnings.extend(pwarns)
+
+    stats: Dict[str, Any] = {
+        "hardcoded_zero_violations_scanned_files": len(modules),
+        "hardcoded_zero_violations_found": 0,
+    }
+    if not modules:
+        return errors, warnings, stats
+
+    seen_hits: Set[Tuple[str, int, str]] = set()
+
+    for _, info in modules.items():
+        tree = info["tree"]
+        rel = info["rel"]
+
+        scopes: List[Tuple[str, List[ast.stmt], bool]] = []
+        top_stmts = [
+            st for st in tree.body if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        if top_stmts:
+            scopes.append(("<module>", top_stmts, False))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_cue = bool(MC_OR_VALIDATION_CUE_RE.search(node.name))
+                for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
+                    if MC_OR_VALIDATION_CUE_RE.search(arg.arg):
+                        fn_cue = True
+                scopes.append((f"{node.name}()", list(node.body), fn_cue))
+
+        for scope_name, stmts, fn_name_cue in scopes:
+            mut_keys, mut_attrs, body_cue = _collect_scope_mutations(stmts)
+            has_mc_cue = fn_name_cue or body_cue
+
+            def _scan_expr(
+                expr: ast.AST,
+                *,
+                ctx_label: str,
+                assigned_var: Optional[str] = None,
+                in_empty_guard: bool = False,
+            ) -> None:
+                if isinstance(expr, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    return
+                if isinstance(expr, ast.Dict):
+                    for k_node, v_node in zip(expr.keys, expr.values):
+                        if (
+                            isinstance(k_node, ast.Constant)
+                            and isinstance(k_node.value, str)
+                            and VIOLATION_KEY_RE.search(k_node.value)
+                            and _is_hardcoded_zero_expr(v_node)
+                        ):
+                            key_s = k_node.value
+                            if in_empty_guard:
+                                continue
+                            if assigned_var is not None and (assigned_var, key_s) in mut_keys:
+                                continue
+                            ln = getattr(v_node, "lineno", getattr(expr, "lineno", 0))
+                            hkey = (rel, ln, key_s)
+                            if hkey not in seen_hits:
+                                seen_hits.add(hkey)
+                                stats["hardcoded_zero_violations_found"] += 1
+                                cue_note = " in MC/validation scope" if has_mc_cue else ""
+                                errors.append(
+                                    f"HARDCODED_ZERO_VIOLATION: {rel}:{ln} in {scope_name} hardcodes "
+                                    f"`{key_s!r}: 0` inside {ctx_label}{cue_note} instead of computing a "
+                                    f"dynamic violation count (e.g., `int(np.sum(...))` or local variable)."
+                                )
+                        if v_node is not None:
+                            _scan_expr(
+                                v_node,
+                                ctx_label=ctx_label,
+                                assigned_var=None,
+                                in_empty_guard=in_empty_guard,
+                            )
+                    return
+
+                if isinstance(expr, ast.Call):
+                    call_name = ""
+                    if isinstance(expr.func, ast.Name):
+                        call_name = expr.func.id
+                    elif isinstance(expr.func, ast.Attribute):
+                        call_name = expr.func.attr
+                    child_ctx = ctx_label
+                    if call_name in ("record_integrity_check", "dumps", "dump", "write_text"):
+                        child_ctx = f"`{call_name}(...)`"
+                    for kw in expr.keywords:
+                        if kw.arg and VIOLATION_KEY_RE.search(kw.arg) and _is_hardcoded_zero_expr(kw.value):
+                            if not in_empty_guard:
+                                is_mut_init = (
+                                    assigned_var is not None
+                                    and (
+                                        (assigned_var, kw.arg) in mut_attrs
+                                        or (assigned_var, kw.arg) in mut_keys
+                                    )
+                                )
+                                if not is_mut_init:
+                                    ln = getattr(kw.value, "lineno", getattr(expr, "lineno", 0))
+                                    hkey = (rel, ln, kw.arg)
+                                    if hkey not in seen_hits:
+                                        seen_hits.add(hkey)
+                                        stats["hardcoded_zero_violations_found"] += 1
+                                        cue_note = " in MC/validation scope" if has_mc_cue else ""
+                                        errors.append(
+                                            f"HARDCODED_ZERO_VIOLATION: {rel}:{ln} in {scope_name} hardcodes "
+                                            f"`{kw.arg}=0` in {child_ctx}{cue_note} instead of passing a "
+                                            f"dynamically computed violation count."
+                                        )
+                        _scan_expr(
+                            kw.value,
+                            ctx_label=child_ctx,
+                            assigned_var=None,
+                            in_empty_guard=in_empty_guard,
+                        )
+                    for arg_n in expr.args:
+                        _scan_expr(
+                            arg_n,
+                            ctx_label=child_ctx,
+                            assigned_var=None,
+                            in_empty_guard=in_empty_guard,
+                        )
+                    return
+
+                for ch in ast.iter_child_nodes(expr):
+                    _scan_expr(
+                        ch,
+                        ctx_label=ctx_label,
+                        assigned_var=None,
+                        in_empty_guard=in_empty_guard,
+                    )
+
+            def _scan_stmts(stmt_list: Sequence[ast.stmt], in_empty_guard: bool = False) -> None:
+                for st in stmt_list:
+                    if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    if isinstance(st, ast.Return) and st.value is not None:
+                        _scan_expr(st.value, ctx_label="return dict", in_empty_guard=in_empty_guard)
+                    elif isinstance(st, ast.Assign):
+                        avar = (
+                            st.targets[0].id
+                            if len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)
+                            else None
+                        )
+                        c_lbl = f"dict `{avar}`" if avar else "dict literal"
+                        _scan_expr(st.value, ctx_label=c_lbl, assigned_var=avar, in_empty_guard=in_empty_guard)
+                    elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                        avar = st.target.id if isinstance(st.target, ast.Name) else None
+                        c_lbl = f"dict `{avar}`" if avar else "dict literal"
+                        _scan_expr(st.value, ctx_label=c_lbl, assigned_var=avar, in_empty_guard=in_empty_guard)
+                    elif isinstance(st, ast.Expr):
+                        _scan_expr(st.value, ctx_label="call expression", in_empty_guard=in_empty_guard)
+                    elif isinstance(st, ast.If):
+                        guard_flag = in_empty_guard or _is_empty_input_guard_test(st.test)
+                        _scan_stmts(st.body, in_empty_guard=guard_flag)
+                        _scan_stmts(st.orelse, in_empty_guard=in_empty_guard)
+                    elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                        _scan_stmts(st.body, in_empty_guard=in_empty_guard)
+                        _scan_stmts(st.orelse, in_empty_guard=in_empty_guard)
+                    elif isinstance(st, (ast.With, ast.AsyncWith)):
+                        _scan_stmts(st.body, in_empty_guard=in_empty_guard)
+                    elif isinstance(st, ast.Try):
+                        _scan_stmts(st.body, in_empty_guard=in_empty_guard)
+                        for hdl in st.handlers:
+                            _scan_stmts(hdl.body, in_empty_guard=in_empty_guard)
+                        _scan_stmts(st.orelse, in_empty_guard=in_empty_guard)
+                        _scan_stmts(st.finalbody, in_empty_guard=in_empty_guard)
+
+            _scan_stmts(stmts, in_empty_guard=False)
+
+    return errors, warnings, stats
+
+
+def _try_parse_csv_float(cell: str) -> Optional[float]:
+    s = cell.strip().replace(",", "")
+    if not s:
+        return None
+    try:
+        v = float(s)
+        return v if math.isfinite(v) else None
+    except ValueError:
+        return None
+
+
+def probe_zero_dual_bound_csv(
+    project_dir: pathlib.Path,
+) -> Tuple[List[str], List[str], Dict[str, Any]]:
+    """Probe 8b: Catch exact 0.0 dual lower-bound rows when sibling rows & paired primal obj are > 1e-4."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    stats: Dict[str, Any] = {
+        "dual_bound_csvs_scanned": 0,
+        "zero_dual_bound_hits": 0,
+    }
+
+    csv_files: List[pathlib.Path] = []
+    seen_paths: Set[pathlib.Path] = set()
+    for sub in ("outputs", "results"):
+        d = project_dir / "04_code" / sub
+        if not d.is_dir():
+            continue
+        for cf in sorted(d.rglob("*.csv")):
+            if not cf.is_file():
+                continue
+            if "drafts" in cf.relative_to(d).parts:
+                continue
+            rcf = cf.resolve()
+            if rcf not in seen_paths:
+                seen_paths.add(rcf)
+                csv_files.append(cf)
+
+    stats["dual_bound_csvs_scanned"] = len(csv_files)
+
+    for cf in csv_files:
+        try:
+            rows: List[List[str]] = []
+            with cf.open("r", encoding="utf-8-sig", errors="ignore", newline="") as fh:
+                for ri, row in enumerate(csv.reader(fh)):
+                    if ri > 5000:
+                        break
+                    if any(c.strip() for c in row):
+                        rows.append(row)
+        except OSError:
+            continue
+
+        if len(rows) < 4:
+            continue
+
+        hdr = [c.strip() for c in rows[0]]
+        data_rows = rows[1:]
+        ncols = len(hdr)
+        rel = str(cf.relative_to(project_dir)).replace("\\", "/")
+
+        col_nums: List[List[Optional[float]]] = []
+        for ci in range(ncols):
+            col_nums.append([
+                _try_parse_csv_float(r[ci]) if ci < len(r) else None
+                for r in data_rows
+            ])
+
+        for ci, db_hdr in enumerate(hdr):
+            if not db_hdr or not DUAL_BOUND_COL_RE.search(db_hdr):
+                continue
+            if NON_DUAL_LOWER_BOUND_RE.search(db_hdr):
+                continue
+
+            db_vals = col_nums[ci]
+            pos_idx = [ri for ri, v in enumerate(db_vals) if v is not None and v > 1e-4]
+            zero_idx = [ri for ri, v in enumerate(db_vals) if v is not None and abs(v) <= 1e-12]
+            if len(pos_idx) < 2 or not zero_idx:
+                continue
+
+            db_tokens = {
+                tok.lower()
+                for tok in re.findall(r"[A-Za-z0-9]+", db_hdr)
+                if tok.lower() not in DUAL_GENERIC_TOKENS
+            }
+            is_explicit_dual = bool(EXPLICIT_DUAL_BOUND_COL_RE.search(db_hdr))
+
+            tier1: List[int] = []
+            tier2: List[int] = []
+            tier3: List[int] = []
+            for oj, ohdr in enumerate(hdr):
+                if oj == ci or not ohdr or CSV_ID_COL_RE.match(ohdr):
+                    continue
+                ovals = col_nums[oj]
+                paired_pos = [
+                    (ovals[ri], db_vals[ri])
+                    for ri in pos_idx
+                    if ovals[ri] is not None and db_vals[ri] is not None
+                ]
+                if len(paired_pos) < 2:
+                    continue
+                n_ge = sum(1 for ov, dv in paired_pos if (ov + 1e-5) >= dv)
+                obeys_order = (n_ge == len(paired_pos))
+                mostly_ge = (n_ge * 5 >= len(paired_pos) * 4)
+                otokens = {tok.lower() for tok in re.findall(r"[A-Za-z0-9]+", ohdr)}
+                shares_domain = bool(db_tokens and (db_tokens & otokens))
+                is_obj_name = bool(PRIMAL_OBJ_COL_RE.search(ohdr))
+
+                if shares_domain and (is_obj_name or obeys_order):
+                    tier1.append(oj)
+                elif is_obj_name and mostly_ge:
+                    tier2.append(oj)
+                elif is_explicit_dual and (is_obj_name or obeys_order):
+                    tier3.append(oj)
+
+            obj_cols = tier1 or tier2 or tier3
+            if not obj_cols:
+                continue
+
+            bad_rows: List[str] = []
+            for ri in zero_idx:
+                matched_obj: Optional[Tuple[str, float]] = None
+                for oj in obj_cols:
+                    ov = col_nums[oj][ri]
+                    if ov is not None and ov > 1e-4:
+                        matched_obj = (hdr[oj], ov)
+                        break
+                if matched_obj is None:
+                    continue
+                row_tag = f"{hdr[0]}={data_rows[ri][0].strip()}" if data_rows[ri] else f"row#{ri + 2}"
+                bad_rows.append(
+                    f"row {ri + 2} ({row_tag}, {matched_obj[0]}={matched_obj[1]:.6g}, {db_hdr}=0.0)"
+                )
+
+            if bad_rows:
+                stats["zero_dual_bound_hits"] += len(bad_rows)
+                errors.append(
+                    f"ZERO_DUAL_BOUND_CSV: {rel} column '{db_hdr}' has exact 0.0 on {len(bad_rows)} row(s) "
+                    f"whose paired primal objective is strictly positive (>1e-4) while {len(pos_idx)} sibling "
+                    f"row(s) report positive dual bounds: {'; '.join(bad_rows[:4])} "
+                    f"(check solver node/time-limit dual bound aggregation)."
+                )
+
+    return errors, warnings, stats
+
+
+# ---------------------------------------------------------------------------
 # Unified Orchestrator & CLI
 # ---------------------------------------------------------------------------
 
@@ -2109,7 +2561,7 @@ def verify_modeling_integrity(
         project_dir: Root directory of the CUMCM modeling workspace.
         tex_path: Optional explicit path to main .tex file (defaults to <project_dir>/main.tex).
         require_manifest: If True, missing 04_code/integrity_manifest.json is reported as ERROR.
-        probes: Optional subset of ('callgraph', 'ablation', 'uncertainty', 'counts', 'manifest', 'entity_counts', 'timestamps').
+        probes: Optional subset of ('callgraph', 'ablation', 'uncertainty', 'counts', 'manifest', 'entity_counts', 'timestamps', 'zero_violations', 'dual_bounds').
         ledger_path: Optional explicit path to verified_ledger.json.
 
     Returns:
@@ -2120,7 +2572,17 @@ def verify_modeling_integrity(
     selected = (
         set(probes)
         if probes
-        else {"callgraph", "ablation", "uncertainty", "counts", "manifest", "entity_counts", "timestamps"}
+        else {
+            "callgraph",
+            "ablation",
+            "uncertainty",
+            "counts",
+            "manifest",
+            "entity_counts",
+            "timestamps",
+            "zero_violations",
+            "dual_bounds",
+        }
     )
 
     errors: List[str] = []
@@ -2137,7 +2599,7 @@ def verify_modeling_integrity(
         }
 
     modules: Optional[Dict[str, Dict[str, Any]]] = None
-    if selected & {"callgraph", "ablation"}:
+    if selected & {"callgraph", "ablation", "zero_violations"}:
         modules, parse_warns = _parse_code_modules(root)
         warnings.extend(parse_warns)
 
@@ -2206,6 +2668,20 @@ def verify_modeling_integrity(
         stats.update(s)
         probe_out["timestamps"] = {"errors": e, "warnings": w, "stats": s}
 
+    if "zero_violations" in selected:
+        e, w, s = probe_hardcoded_zero_violations(root, modules=modules)
+        errors.extend(e)
+        warnings.extend(w)
+        stats.update(s)
+        probe_out["zero_violations"] = {"errors": e, "warnings": w, "stats": s}
+
+    if "dual_bounds" in selected:
+        e, w, s = probe_zero_dual_bound_csv(root)
+        errors.extend(e)
+        warnings.extend(w)
+        stats.update(s)
+        probe_out["dual_bounds"] = {"errors": e, "warnings": w, "stats": s}
+
     return {
         "errors": errors,
         "warnings": warnings,
@@ -2220,7 +2696,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ver = sub.add_parser("verify", help="Run all 7 modeling integrity probes on a project directory.")
+    p_ver = sub.add_parser("verify", help="Run all 8 modeling integrity probes on a project directory.")
     p_ver.add_argument("project_dir", help="CUMCM project root directory.")
     p_ver.add_argument("--tex", default="", help="Optional explicit path to main .tex file.")
     p_ver.add_argument("--ledger", default="", help="Optional explicit path to verified_ledger.json.")
@@ -2232,7 +2708,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument(
         "--probes",
         default="",
-        help="Optional comma-separated subset of probes: callgraph,ablation,uncertainty,counts,manifest,entity_counts,timestamps.",
+        help="Optional comma-separated subset of probes: callgraph,ablation,uncertainty,counts,manifest,entity_counts,timestamps,zero_violations,dual_bounds.",
     )
     p_ver.add_argument("--json", action="store_true", help="Output full machine-readable JSON report.")
 

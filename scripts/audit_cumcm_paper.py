@@ -109,6 +109,7 @@ SKILL_JARGON_TERMS = (
     "只读体检", "只读扫描", "程序化断言", "零触边",
     "verify_red_team", "pre_submit_red_team", "skill-scripts-dir", "skill_scripts_dir",
     "动态布尔掩码", "配图防撞", "负零格式化", "黑白灰度稿", "双格式成稿", "色表极性",
+    "多维防伪", "防伪验证", "盲测",
 )
 SKILL_JARGON_REGEXES = (
     re.compile(r"(?<!沙)盒约束"),

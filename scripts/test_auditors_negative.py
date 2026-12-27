@@ -2291,6 +2291,144 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
         f"lt={bad7_wa['longtable_control_leak_count']}, jbr={bad7_wa['justify_soft_break_count']}",
     ))
 
+    # 9e. Iter8 Word polish: summary-row <w:keepNext/> anti-orphan, table->note binding,
+    #     and ai_declaration.docx bare scientific notation auto-formatting & blocking audit
+    i8_dir = pathlib.Path(tmp_root) / "iter8_word_polish"
+    i8_dir.mkdir(parents=True, exist_ok=True)
+    i8_tex = i8_dir / "main.tex"
+    i8_tex.write_text(
+        "\\documentclass{cumcm}\n"
+        "\\title{合计行防孤立与科学计数检验}\n"
+        "\\begin{document}\n"
+        "\\begin{abstract}摘要说明模型与汇总结果。\\end{abstract}\n"
+        "\\keywords{三线表\\quad 防孤立}\n"
+        "\\section{结果汇总}\n"
+        "详见表\\ref{tab:sum8}与表\\ref{tab:plain8}。\n"
+        "\\begin{table}[htbp]\n"
+        "  \\centering\n"
+        "  \\caption{含合计行与表注三线表}\\label{tab:sum8}\n"
+        "  \\begin{threeparttable}\n"
+        "  \\begin{tabular}{lrr}\n"
+        "    \\toprule\n"
+        "    分区 & 指标甲 & 指标乙 \\\\\n"
+        "    \\midrule\n"
+        "    一区 & 10.0 & 20.0 \\\\\n"
+        "    二区 & 15.0 & 25.0 \\\\\n"
+        "    三区 & 12.0 & 18.0 \\\\\n"
+        "    合计 & 37.0 & 63.0 \\\\\n"
+        "    \\bottomrule\n"
+        "  \\end{tabular}\n"
+        "  \\begin{tablenotes}[flushleft]\n"
+        "    \\item 注：所有数值均来自实算结果。\n"
+        "  \\end{tablenotes}\n"
+        "  \\end{threeparttable}\n"
+        "\\end{table}\n"
+        "\\begin{table}[htbp]\n"
+        "  \\centering\n"
+        "  \\caption{普通无合计无表注三线表}\\label{tab:plain8}\n"
+        "  \\begin{tabular}{lrr}\n"
+        "    \\toprule\n"
+        "    方案 & 耗时 & 成本 \\\\\n"
+        "    \\midrule\n"
+        "    基准 & 5.2 & 100 \\\\\n"
+        "    方案甲 & 4.1 & 95 \\\\\n"
+        "    方案乙 & 3.8 & 92 \\\\\n"
+        "    \\bottomrule\n"
+        "  \\end{tabular}\n"
+        "\\end{table}\n"
+        "\\aideclaration{本参赛队使用人工智能工具辅助代码排错，数值均独立复跑。}\n"
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem{r1} 李四. 运筹学导论[M]. 北京: 高等教育出版社, 2001.\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    i8_ms = cbp.parse_latex_manuscript(i8_tex)
+    i8_docx = i8_dir / "main.docx"
+    i8_ai_docx = i8_dir / "ai_declaration.docx"
+    cbp.generate_word_manuscript(i8_ms, i8_docx)
+    cbp.generate_ai_declaration_docx(
+        title=i8_ms["title"],
+        summary_text="最大相对误差 1.53e-10，收容差 1e-06，辅助核验均已完成。",
+        out_docx=i8_ai_docx,
+        ai_meta={
+            "key_interactions": [
+                ["环节", "输入问题摘要", "采纳与人工复核说明"],
+                ["建模验算", "核验残差 2.4E-08", r"独立完成有限差分验算（最大相对误差 1.53e-10，收敛界 $5.0\times 10^{-7}$）"],
+            ]
+        },
+        project_dir=i8_dir,
+        manuscript=i8_ms,
+    )
+    i8_wa = cbp.audit_word_docx(i8_docx, source_stats=i8_ms["source_stats"], ai_docx_path=i8_ai_docx)
+    i8_doc = _DocxDoc(str(i8_docx))
+
+    def _row_has_keep_next(row_obj):
+        return all(bool(c._tc.xpath(".//*[local-name()='keepNext']")) for c in cbp._unique_row_cells(row_obj))
+
+    t_sum8 = i8_doc.tables[0]
+    t_plain8 = i8_doc.tables[1]
+    keep_next_ok = (
+        len(t_sum8.rows) == 5
+        and _row_has_keep_next(t_sum8.rows[0])       # header -> row 1
+        and (not _row_has_keep_next(t_sum8.rows[1])) # middle row free
+        and (not _row_has_keep_next(t_sum8.rows[2])) # middle row free
+        and _row_has_keep_next(t_sum8.rows[3])       # penultimate -> 合计 row
+        and _row_has_keep_next(t_sum8.rows[4])       # last row -> 注： note
+        and _row_has_keep_next(t_plain8.rows[0])     # header -> row 1
+        and (not _row_has_keep_next(t_plain8.rows[2]))
+        and (not _row_has_keep_next(t_plain8.rows[3]))
+    )
+    results.append((
+        "cumcm_build_paper: WORD_SUMMARY_ROW_AND_NOTE_KEEP_NEXT",
+        keep_next_ok and i8_wa["passed"],
+        f"keep_ok={keep_next_ok}, audit_pass={i8_wa['passed']}",
+    ))
+
+    # 9e-2: ai_declaration.docx auto-formats 1.53e-10 / 1e-06 / 2.4E-08 / $5.0\times 10^{-7}$ cleanly
+    i8_ai_doc = _DocxDoc(str(i8_ai_docx))
+    i8_ai_all = "\n".join(
+        [p.text for p in i8_ai_doc.paragraphs]
+        + [c.text for tbl in i8_ai_doc.tables for r in tbl.rows for c in cbp._unique_row_cells(r)]
+    )
+    ai_fmt_ok = (
+        i8_wa["passed"]
+        and i8_wa["ai_declaration_audit"]["passed"]
+        and i8_wa["ai_declaration_audit"]["bare_sci_count"] == 0
+        and ("1.53×10⁻¹⁰" in i8_ai_all)
+        and ("1×10⁻⁶" in i8_ai_all)
+        and ("2.4×10⁻⁸" in i8_ai_all)
+        and ("5.0×10⁻⁷" in i8_ai_all)
+        and ("1.53e-10" not in i8_ai_all)
+        and ("1e-06" not in i8_ai_all)
+    )
+    results.append((
+        "cumcm_build_paper: WORD_AI_DECL_AUTO_FORMAT_SCI_SAFE",
+        ai_fmt_ok,
+        f"passed={i8_wa['ai_declaration_audit']['passed']}, bare_sci={i8_wa['ai_declaration_audit']['bare_sci_count']}",
+    ))
+
+    # 9e-3: Negative — raw bare scientific notation in ai_declaration.docx table cell MUST be blocked
+    i8_ai_bad = i8_dir / "ai_declaration_bad.docx"
+    d_aib = _DocxDoc()
+    d_aib.add_paragraph("人工智能工具使用情况说明")
+    tb_aib = d_aib.add_table(rows=3, cols=3)
+    tb_aib.cell(0, 0).text, tb_aib.cell(0, 1).text, tb_aib.cell(0, 2).text = "环节", "问题", "复核"
+    tb_aib.cell(1, 0).text, tb_aib.cell(1, 1).text, tb_aib.cell(1, 2).text = "求解", "收敛检验", "最大相对误差 1.53e-10"
+    tb_aib.cell(2, 0).text, tb_aib.cell(2, 1).text, tb_aib.cell(2, 2).text = "排版", "核查", "通过"
+    d_aib.save(str(i8_ai_bad))
+    ai_bad_res = cbp.audit_ai_declaration_docx(i8_ai_bad)
+    main_with_bad_ai = cbp.audit_word_docx(i8_docx, source_stats=i8_ms["source_stats"], ai_docx_path=i8_ai_bad)
+    results.append((
+        "cumcm_build_paper: WORD_AI_DECL_BLOCKS_BARE_SCI",
+        (not ai_bad_res["passed"])
+        and ai_bad_res["bare_sci_count"] == 1
+        and any("WORD_AI_BARE_SCI_NOTATION" in e for e in ai_bad_res["errors"])
+        and (not main_with_bad_ai["passed"])
+        and any("WORD_AI_BARE_SCI_NOTATION" in e for e in main_with_bad_ai["errors"]),
+        f"ai_pass={ai_bad_res['passed']}, cnt={ai_bad_res['bare_sci_count']}, main_pass={main_with_bad_ai['passed']}",
+    ))
+
     # 10. Iter3-Scripts plot_kit upgrades: TEXT_OVER_LINE_SEGMENT, DATA_CLIPPED_YLIM, RAW_ASCII_MATH_LABEL
     # 10a. Steep red polyline piercing "min" & diagonal polyline piercing "41.2"
     fig_ls1, ax_ls1 = plt.subplots(figsize=(5.0, 3.2))
@@ -3135,6 +3273,120 @@ def run_modeling_integrity_tests(tmp_root, results):
             "verify_integrity P7: FRESH_AND_PLOT_EXCLUDED_SAFE",
             rc7_ok == 0 and "STALE_RESULT_TIMESTAMPS" not in out7_ok,
             f"rc={rc7_ok}",
+        )
+    )
+
+    # --- Probe 8a: Hardcoded Zero-Violation Counters (HARDCODED_ZERO_VIOLATION) ---
+    p8_bad, tp_p8b = _setup_clean_case(tmp_root, "vmi_p8_hardcoded_zero_bad")
+    _write(
+        os.path.join(p8_bad, "04_code", "src", "validation.py"),
+        "import numpy as np\n\n"
+        "def run_coupled_mc(n_trials=200, seed=42):\n"
+        "    rng = np.random.default_rng(seed)\n"
+        "    arr = rng.normal(0.0, 1.0, size=n_trials)\n"
+        "    return {\n"
+        "        'n_trials': n_trials,\n"
+        "        'mean': float(np.mean(arr)),\n"
+        "        'bound_violations': 0,\n"
+        "    }\n\n"
+        "def write_manifest(record_integrity_check, proj):\n"
+        "    record_integrity_check(proj, 'feas', True, details={'constraint_violations': 0})\n"
+        "    return dict(infeasible_count=0)\n",
+    )
+    rc8a_b, out8a_b = _run_vmi(p8_bad)
+    rc8a_aud, out8a_aud = _run_audit(tp_p8b)
+    results.append(
+        (
+            "verify_integrity P8a: HARDCODED_ZERO_VIOLATION_CAUGHT",
+            rc8a_b != 0
+            and out8a_b.count("HARDCODED_ZERO_VIOLATION") == 3
+            and rc8a_aud != 0
+            and "HARDCODED_ZERO_VIOLATION" in out8a_aud,
+            f"vmi_rc={rc8a_b}, hits={out8a_b.count('HARDCODED_ZERO_VIOLATION')}, aud_rc={rc8a_aud}",
+        )
+    )
+
+    p8_ok, tp_p8ok = _setup_clean_case(tmp_root, "vmi_p8_dynamic_violation_safe")
+    _write(
+        os.path.join(p8_ok, "04_code", "src", "validation.py"),
+        "import numpy as np\n\n"
+        "def run_coupled_mc(items, n_trials=200, seed=42):\n"
+        "    if len(items) == 0:\n"
+        "        return {'violations': 0}\n"
+        "    rng = np.random.default_rng(seed)\n"
+        "    arr = rng.normal(0.0, 1.0, size=n_trials)\n"
+        "    violations = 0\n"
+        "    acc = {'bound_violations': 0}\n"
+        "    for x in arr:\n"
+        "        if x > 5.0:\n"
+        "            violations += 1\n"
+        "            acc['bound_violations'] += 1\n"
+        "    n_bad = int(np.sum(arr < -5.0))\n"
+        "    return {\n"
+        "        'violations': violations,\n"
+        "        'bound_violations': acc['bound_violations'],\n"
+        "        'constraint_violations': n_bad,\n"
+        "        'infeasible_count': len([v for v in arr if v > 9.0]),\n"
+        "        'infeasible': False,\n"
+        "    }\n",
+    )
+    rc8a_ok, out8a_ok = _run_vmi(p8_ok)
+    rc8a_aud_ok, _ = _run_audit(tp_p8ok)
+    results.append(
+        (
+            "verify_integrity P8a: DYNAMIC_AND_ACCUMULATOR_SAFE",
+            rc8a_ok == 0 and rc8a_aud_ok == 0 and "HARDCODED_ZERO_VIOLATION" not in out8a_ok,
+            f"vmi_rc={rc8a_ok}, aud_rc={rc8a_aud_ok}",
+        )
+    )
+
+    # --- Probe 8b: Escaped Zero Dual Lower Bound in CSV (ZERO_DUAL_BOUND_CSV) ---
+    p8b_bad, tp_p8bb = _setup_clean_case(tmp_root, "vmi_p8_zero_dual_csv_bad")
+    _write(
+        os.path.join(p8b_bad, "04_code", "outputs", "pareto_frontier.csv"),
+        "roi_target,l1_dev,dual_lb_l1,profit\n"
+        "0.2200,0.005983,0.005983,5.42\n"
+        "0.2500,0.144363,0.141540,6.28\n"
+        "0.2700,0.262372,0.000000,6.93\n"
+        "0.3000,0.618153,0.613780,7.97\n",
+    )
+    rc8b_b, out8b_b = _run_vmi(p8b_bad)
+    rc8b_aud, out8b_aud = _run_audit(tp_p8bb)
+    results.append(
+        (
+            "verify_integrity P8b: ZERO_DUAL_BOUND_CSV_CAUGHT",
+            rc8b_b != 0
+            and "ZERO_DUAL_BOUND_CSV" in out8b_b
+            and "0.2700" in out8b_b
+            and rc8b_aud != 0
+            and "ZERO_DUAL_BOUND_CSV" in out8b_aud,
+            f"vmi_rc={rc8b_b}, aud_rc={rc8b_aud}",
+        )
+    )
+
+    p8b_ok, tp_p8bok = _setup_clean_case(tmp_root, "vmi_p8_zero_dual_csv_safe")
+    # Row with true zero objective (l1_dev=0.0, dual_lb_l1=0.0) and CI lower bound CSV MUST NOT false-positive
+    _write(
+        os.path.join(p8b_ok, "04_code", "outputs", "pareto_clean.csv"),
+        "roi_target,l1_dev,dual_lb_l1,profit\n"
+        "0.2000,0.000000,0.000000,5.00\n"
+        "0.2500,0.144363,0.141540,6.28\n"
+        "0.3000,0.618153,0.613780,7.97\n",
+    )
+    _write(
+        os.path.join(p8b_ok, "04_code", "results", "ci_summary.csv"),
+        "metric,mean,ci_lower_bound,ci_upper_bound\n"
+        "m1,0.50,0.00,1.00\n"
+        "m2,1.20,0.80,1.60\n"
+        "m3,2.50,2.10,2.90\n",
+    )
+    rc8b_ok, out8b_ok = _run_vmi(p8b_ok)
+    rc8b_aud_ok, _ = _run_audit(tp_p8bok)
+    results.append(
+        (
+            "verify_integrity P8b: TRUE_ZERO_OBJ_AND_CI_BOUND_SAFE",
+            rc8b_ok == 0 and rc8b_aud_ok == 0 and "ZERO_DUAL_BOUND_CSV" not in out8b_ok,
+            f"vmi_rc={rc8b_ok}, aud_rc={rc8b_aud_ok}",
         )
     )
 

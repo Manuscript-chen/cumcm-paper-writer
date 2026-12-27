@@ -1382,6 +1382,46 @@ class _OMMLParser:
                     den_el.append(x)
                 return [d_el], False
 
+            # Stacked subscript \substack{A \\ B}
+            if cmd == "substack":
+                tk_sub = self._peek()
+                if tk_sub and tk_sub[0] == "GROUP":
+                    self._next()
+                    rows_toks: List[List[Tuple[str, Any]]] = [[]]
+                    for st in tk_sub[1]:
+                        if st[0] == "CMD" and st[1] in ("\\", "cr"):
+                            rows_toks.append([])
+                        else:
+                            rows_toks[-1].append(st)
+                    rows_toks = [r for r in rows_toks if r]
+                    if len(rows_toks) <= 1:
+                        inner_nodes = _OMMLParser(
+                            rows_toks[0] if rows_toks else [],
+                            label_map=self.label_map,
+                            bib_map=self.bib_map,
+                        ).parse(sty=sty, scr=scr, nor=nor, display=False)
+                        return inner_nodes, False
+                    m_el = _m_el("m")
+                    mpr = _m_sub(m_el, "mPr")
+                    mcs = _m_sub(mpr, "mcs")
+                    mc = _m_sub(mcs, "mc")
+                    mcpr = _m_sub(mc, "mcPr")
+                    _m_sub(mcpr, "count", val="1")
+                    _m_sub(mcpr, "mcJc", val="center")
+                    for rtoks in rows_toks:
+                        mr = _m_sub(m_el, "mr")
+                        e_el = _m_sub(mr, "e")
+                        rnodes = _OMMLParser(
+                            rtoks, label_map=self.label_map, bib_map=self.bib_map
+                        ).parse(sty=sty, scr=scr, nor=nor, display=False)
+                        if not rnodes:
+                            e_el.append(_make_omml_run("\u200b", nor=True, sty="p"))
+                        else:
+                            for rn in rnodes:
+                                e_el.append(rn)
+                    return [m_el], False
+                return self._parse_arg(sty=sty, scr=scr, nor=nor, display=False), False
+
             # Radical \sqrt[deg]{expr}
             if cmd == "sqrt":
                 deg_nodes: List[Any] = []
@@ -3998,7 +4038,13 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
             para.paragraph_format.page_break_before = True
             counters["need_body_page_break"] = False
 
-    def _render_block(blk: Dict[str, Any], tmp_dir: pathlib.Path) -> None:
+    def _is_note_paragraph_block(nxt_blk: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(nxt_blk, dict) or nxt_blk.get("type") != "paragraph":
+            return False
+        t_lead = str(nxt_blk.get("lead_bold") or "") + str(nxt_blk.get("text") or nxt_blk.get("raw") or "")
+        return bool(re.match(r"^\s*(?:表?注)\s*[：:]", t_lead))
+
+    def _render_block(blk: Dict[str, Any], tmp_dir: pathlib.Path, *, next_is_note_para: bool = False) -> None:
         btype = blk.get("type")
         if btype == "heading1":
             starred = bool(blk.get("starred", False))
@@ -4229,8 +4275,21 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                 "right": WD_ALIGN_PARAGRAPH.RIGHT,
             }
             has_data_rows = len(rows_src) > header_rows
+            note_src = str(blk.get("note_raw") or blk.get("note") or "").strip()
+            has_following_note = bool(note_src) or next_is_note_para
+            has_summary_last = (
+                len(rows_src) >= header_rows + 2
+                and _is_summary_table_row(rows_plain[-1] if rows_plain else [])
+            )
+            penultimate_ri = len(rows_src) - 2
+            last_ri = len(rows_src) - 1
             for ri, row_vals in enumerate(rows_src):
                 is_hdr = ri < header_rows
+                keep_next_row = (
+                    (is_hdr and has_data_rows)
+                    or (has_summary_last and ri == penultimate_ri)
+                    or (has_following_note and ri == last_ri)
+                )
                 for ci in range(ncols):
                     if (ri, ci) in merged_skip:
                         continue
@@ -4240,8 +4299,8 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                     cell_p.alignment = align_map.get(al_key, WD_ALIGN_PARAGRAPH.CENTER)
                     cell_p.paragraph_format.space_before = Pt(1.5)
                     cell_p.paragraph_format.space_after = Pt(1.5)
-                    # Bind header row(s) to first data row via <w:keepNext/> to prevent orphaned headers at page bottom
-                    if is_hdr and has_data_rows:
+                    # Bind header -> first data row, penultimate -> summary last row, and last row -> table note
+                    if keep_next_row:
                         cell_p.paragraph_format.keep_with_next = True
                     cell_lines = val_src.split("\n")
                     if ncols >= 10:
@@ -4267,11 +4326,12 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                             in_table_cell=True,
                         )
 
-            note_src = str(blk.get("note_raw") or blk.get("note") or "").strip()
             if note_src:
                 p_n = doc.add_paragraph()
                 p_n.paragraph_format.space_before = Pt(2)
                 p_n.paragraph_format.space_after = Pt(6)
+                p_n.paragraph_format.widow_control = True
+                p_n.paragraph_format.keep_together = True
                 _append_rich_latex_to_paragraph(p_n, note_src, label_map, bib_map, ea_font="宋体", pt=9.0)
 
         elif btype == "figure":
@@ -4303,8 +4363,10 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
 
     with tempfile.TemporaryDirectory(prefix="cumcm_word_imgs_") as tmp_s:
         tmp_dir = pathlib.Path(tmp_s)
-        for blk in manuscript.get("blocks") or []:
-            _render_block(blk, tmp_dir)
+        main_blocks = list(manuscript.get("blocks") or [])
+        for bi, blk in enumerate(main_blocks):
+            nxt_blk = main_blocks[bi + 1] if bi + 1 < len(main_blocks) else None
+            _render_block(blk, tmp_dir, next_is_note_para=_is_note_paragraph_block(nxt_blk))
 
         # Mandatory AI Tool Usage Declaration (strictly before References & Appendices)
         ai_src = str(manuscript.get("ai_declaration_raw") or manuscript.get("ai_declaration") or "").strip() or (
@@ -4365,7 +4427,8 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
             _style_docx_run(p_aph.add_run("附  录"), ea_font="黑体", pt=14.0, bold=True)
             for ai, app_item in enumerate(apps, start=1):
                 if isinstance(app_item, dict) and "type" in app_item:
-                    _render_block(app_item, tmp_dir)
+                    nxt_app = apps[ai] if ai < len(apps) and isinstance(apps[ai], dict) else None
+                    _render_block(app_item, tmp_dir, next_is_note_para=_is_note_paragraph_block(nxt_app))
                 elif isinstance(app_item, dict):
                     # Legacy JSON appendix dict: {"title": ..., "text": ..., "code": ...}
                     raw_app_t = str(app_item.get("title") or "补充材料").strip()
@@ -4407,8 +4470,48 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
 
 
 # ---------------------------------------------------------------------------
-# Dynamic Project-Aware AI Tool Usage Report (`ai_declaration.docx`)
+# Summary-Row & Scientific-Notation Helpers + Dynamic AI Declaration Report
 # ---------------------------------------------------------------------------
+
+_SUMMARY_LAST_ROW_RE = re.compile(
+    r"^(?:合计|总计|小计|均值|平均|汇总|总和|总计与均值|均值与总计|平均与合计|"
+    r"全体|总体|全天|全期|综合|加权均值|算术均值|三年均值|年度合计|总计行|"
+    r"(?:法定)?扣除项目合计(?:\s*[A-Za-z0-9_]+)?)$"
+    r"|^(?:全[天期体部年]|三年|综合|加权|算术|总)(?:合计|总计|均值|平均)$"
+)
+
+_BARE_SCI_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\])([+-]?(?:\d+\.\d+|\d+(?=[eE][+-]\d)))[eE]([+-]?\d{1,3})(?![A-Za-z0-9_]|\.[A-Za-z])"
+)
+_SUPERSCRIPT_TRANS = str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")
+
+
+def _is_summary_table_row(row_cells: Sequence[str]) -> bool:
+    """Return True when the first cell of a table's last row denotes a summary/total/mean row."""
+    if not row_cells:
+        return False
+    first = re.sub(r"\s+", "", str(row_cells[0] or ""))
+    first = re.sub(r"（[^）]*）|\([^)]*\)", "", first).strip()
+    if not first or len(first) > 14:
+        return False
+    return bool(_SUMMARY_LAST_ROW_RE.search(first))
+
+
+_LATEX_SCI_RE = re.compile(
+    r"\$?\s*([+-]?\d+(?:\.\d+)?)\s*(?:\\times|×)\s*10\^\s*\{?\s*([+-]?\d{1,3})\s*\}?\s*\$?"
+)
+
+
+def _format_bare_sci_unicode(text: str) -> str:
+    """Convert bare scientific notation ('1.53e-10') or LaTeX sci ('$1.53\\times 10^{-10}$') to '1.53×10⁻¹⁰'."""
+    def _repl(m: re.Match[str]) -> str:
+        mant = m.group(1)
+        exp_i = int(m.group(2))
+        return f"{mant}×10{str(exp_i).translate(_SUPERSCRIPT_TRANS)}"
+
+    out = _LATEX_SCI_RE.sub(_repl, str(text or ""))
+    return _BARE_SCI_RE.sub(_repl, out)
+
 
 def _infer_project_ai_context(
     project_dir: Optional[pathlib.Path],
@@ -4514,44 +4617,63 @@ def generate_ai_declaration_docx(
 
     p_t = doc.add_paragraph()
     p_t.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_t.paragraph_format.space_after = Pt(10)
+    p_t.paragraph_format.space_before = Pt(0)
+    p_t.paragraph_format.space_after = Pt(6)
     _style_docx_run(p_t.add_run("人工智能工具使用情况说明"), ea_font="黑体", pt=16.0, bold=True)
 
     def _add_h1(txt: str) -> None:
         p = doc.add_paragraph()
-        p.paragraph_format.space_before = Pt(8)
-        p.paragraph_format.space_after = Pt(4)
+        p.paragraph_format.space_before = Pt(6)
+        p.paragraph_format.space_after = Pt(2.5)
         p.paragraph_format.keep_with_next = True
-        _style_docx_run(p.add_run(txt), ea_font="黑体", pt=14.0, bold=True)
+        _style_docx_run(p.add_run(_format_bare_sci_unicode(txt)), ea_font="黑体", pt=14.0, bold=True)
 
     def _add_body(txt: str) -> None:
-        for chunk in _split_paragraph_chunks(txt):
+        formatted_txt = _format_bare_sci_unicode(txt)
+        for chunk in _split_paragraph_chunks(formatted_txt):
             clean_chunk = re.sub(r"[\r\n]+", " ", chunk).strip()
             if not clean_chunk:
                 continue
             p = doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            p.paragraph_format.line_spacing = 1.25
+            p.paragraph_format.line_spacing = 1.15
             p.paragraph_format.first_line_indent = Pt(24)
-            p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.widow_control = True
             _style_docx_run(p.add_run(clean_chunk), ea_font="宋体", pt=12.0)
 
     def _add_table(caption: str, rows: List[List[str]]) -> None:
         pc = doc.add_paragraph()
         pc.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        pc.paragraph_format.space_before = Pt(6)
-        pc.paragraph_format.space_after = Pt(3)
+        pc.paragraph_format.space_before = Pt(4)
+        pc.paragraph_format.space_after = Pt(2)
         pc.paragraph_format.keep_with_next = True
-        _style_docx_run(pc.add_run(caption), ea_font="黑体", pt=10.5, bold=True)
-        tbl = doc.add_table(rows=len(rows), cols=len(rows[0]))
+        _style_docx_run(pc.add_run(_format_bare_sci_unicode(caption)), ea_font="黑体", pt=10.5, bold=True)
+        ncols = len(rows[0]) if rows else 1
+        tbl = doc.add_table(rows=len(rows), cols=ncols)
         _apply_three_line_table_style(tbl)
+        _set_table_cell_margins(tbl, lr_dxa=65, tb_dxa=24)
+        preset_widths = {
+            5: [1.1, 2.8, 2.8, 4.7, 4.6],
+            4: [1.1, 3.0, 5.4, 6.5],
+            3: [2.4, 6.4, 7.2],
+        }
+        col_ws = preset_widths.get(ncols, [round(16.0 / max(1, ncols), 2)] * ncols)
+        _apply_fixed_table_column_widths(tbl, col_ws)
+        has_sum_last = len(rows) >= 3 and _is_summary_table_row(rows[-1])
         for ri, rv in enumerate(rows):
+            keep_next = (ri == 0 and len(rows) > 1) or (has_sum_last and ri == len(rows) - 2)
             for ci, val in enumerate(rv):
                 cp = tbl.cell(ri, ci).paragraphs[0]
                 cp.alignment = WD_ALIGN_PARAGRAPH.CENTER if ri == 0 or ci == 0 else WD_ALIGN_PARAGRAPH.LEFT
-                if ri == 0 and len(rows) > 1:
+                cp.paragraph_format.space_before = Pt(1.0)
+                cp.paragraph_format.space_after = Pt(1.0)
+                cp.paragraph_format.line_spacing = 1.08
+                if keep_next:
                     cp.paragraph_format.keep_with_next = True
-                _style_docx_run(cp.add_run(str(val)), ea_font="黑体" if ri == 0 else "宋体", pt=10.0, bold=(ri == 0))
+                cell_txt = _format_bare_sci_unicode(str(val))
+                _style_docx_run(cp.add_run(cell_txt), ea_font="黑体" if ri == 0 else "宋体", pt=9.5, bold=(ri == 0))
 
     kw_phrase = "、".join(ctx["keywords"][:4])
     solver_list_txt = "、".join(ctx["solver_modules"][:5])
@@ -4884,18 +5006,126 @@ def _is_equation_layout_table(tbl: Any) -> bool:
 def _unique_row_cells(row: Any) -> List[Any]:
     """Return distinct _tc-backed cell objects in a table row (deduplicating horizontal merges)."""
     out: List[Any] = []
-    seen: set[int] = set()
+    seen: set[Any] = set()
     for cell in row.cells:
-        cid = id(cell._tc)
-        if cid not in seen:
-            seen.add(cid)
+        tc = cell._tc
+        if tc not in seen:
+            seen.add(tc)
             out.append(cell)
     return out
+
+
+def audit_ai_declaration_docx(ai_docx_path: pathlib.Path) -> Dict[str, Any]:
+    """Audit companion word_export/ai_declaration.docx for bare scientific notation and XML hygiene."""
+    from docx import Document
+    from lxml import etree
+
+    errors: List[str] = []
+    warnings: List[str] = []
+    if not ai_docx_path.is_file():
+        return {
+            "passed": False,
+            "error_count": 1,
+            "warning_count": 0,
+            "bare_sci_count": 0,
+            "errors": [f"WORD_AI_DECL_MISSING: {ai_docx_path}"],
+            "warnings": [],
+        }
+
+    justify_br_hits = 0
+    try:
+        with zipfile.ZipFile(str(ai_docx_path), "r") as zf:
+            root_xml = etree.fromstring(zf.read("word/document.xml"))
+        for p_el in root_xml.xpath("//*[local-name()='p']"):
+            jc_vals = p_el.xpath("./*[local-name()='pPr']/*[local-name()='jc']/@*[local-name()='val']")
+            if "both" not in jc_vals:
+                continue
+            soft_brs = p_el.xpath(
+                ".//*[local-name()='br' and not(@*[local-name()='type']='page') and not(@*[local-name()='type']='column')]"
+            )
+            if soft_brs:
+                justify_br_hits += len(soft_brs)
+                snip = "".join(t.text or "" for t in p_el.xpath(".//*[local-name()='t']"))[:40]
+                errors.append(
+                    f"WORD_JUSTIFY_SOFT_BREAK(ai_declaration.docx): justified paragraph has {len(soft_brs)} "
+                    f"non-page <w:br/> soft break(s) in '{snip}'"
+                )
+    except Exception as exc:
+        errors.append(f"WORD_XML_CORRUPT(ai_declaration.docx): cannot parse word/document.xml ({exc})")
+        return {
+            "passed": False,
+            "error_count": len(errors),
+            "warning_count": 0,
+            "bare_sci_count": 0,
+            "errors": errors,
+            "warnings": warnings,
+        }
+
+    doc = Document(str(ai_docx_path))
+    mojibake_re = re.compile(r"(?:μlti|≤ft|∩tion|∈fty|≠wcommand|×t|→p)")
+    raw_cmd_re = re.compile(r"\\[a-zA-Z]{2,}")
+    bare_sci_hits = 0
+    all_texts: List[str] = []
+
+    def _scan_ai_text(loc: str, txt: str) -> None:
+        nonlocal bare_sci_hits
+        if not txt:
+            return
+        for m_sci in _BARE_SCI_RE.finditer(txt):
+            bare_sci_hits += 1
+            errors.append(
+                f"WORD_AI_BARE_SCI_NOTATION(ai_declaration.docx {loc}): raw scientific notation "
+                f"'{m_sci.group(0)}' should be formatted as '{_format_bare_sci_unicode(m_sci.group(0))}' "
+                f"(in '{txt[:48]}')"
+            )
+        m_mj = mojibake_re.search(txt)
+        if m_mj:
+            errors.append(
+                f"WORD_MOJIBAKE(ai_declaration.docx {loc}): broken substitution '{m_mj.group(0)}' in '{txt[:48]}'"
+            )
+        if "\\" in txt:
+            m_rc = raw_cmd_re.search(txt)
+            detail = f"command '{m_rc.group(0)}'" if m_rc else "residual backslash '\\'"
+            errors.append(f"WORD_RAW_BACKSLASH(ai_declaration.docx {loc}): {detail} in '{txt[:48]}'")
+
+    for pi, p in enumerate(doc.paragraphs, start=1):
+        ts = p.text.strip()
+        if ts:
+            all_texts.append(ts)
+            _scan_ai_text(f"para#{pi}", ts)
+
+    for ti, tbl in enumerate(doc.tables, start=1):
+        seen_tcs: set[Any] = set()
+        for ri, row in enumerate(tbl.rows, start=1):
+            for ci, cell in enumerate(row.cells, start=1):
+                tc = cell._tc
+                if tc in seen_tcs:
+                    continue
+                seen_tcs.add(tc)
+                tc_txt = cell.text.strip()
+                if tc_txt:
+                    all_texts.append(tc_txt)
+                    _scan_ai_text(f"tab#{ti}[{ri},{ci}]", tc_txt)
+
+    joined = "\n".join(all_texts)
+    if "人工智能" not in joined and "AI" not in joined:
+        errors.append("WORD_AI_DECL_EMPTY(ai_declaration.docx): lacks AI usage declaration content.")
+
+    return {
+        "passed": len(errors) == 0,
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "bare_sci_count": bare_sci_hits,
+        "justify_soft_break_count": justify_br_hits,
+        "errors": errors[:20],
+        "warnings": warnings[:10],
+    }
 
 
 def audit_word_docx(
     docx_path: pathlib.Path,
     source_stats: Optional[Dict[str, Any]] = None,
+    ai_docx_path: Optional[pathlib.Path] = None,
 ) -> Dict[str, Any]:
     """Post-export Word quality gate inspecting both OOXML (word/document.xml) and python-docx.
 
@@ -5116,13 +5346,13 @@ def audit_word_docx(
                         f"WORD_ALGO_EMPTY_BRANCH(tab#{ti}[row {r1}->{r2}]): algorithm box has empty 'If/Else If' branch "
                         f"immediately followed by '{b2[:16]}'."
                     )
-        seen_tcs: set[int] = set()
+        seen_tcs: set[Any] = set()
         for ri, row in enumerate(tbl.rows, start=1):
             for ci, cell in enumerate(row.cells, start=1):
-                tc_id = id(cell._tc)
-                if tc_id in seen_tcs:
+                tc = cell._tc
+                if tc in seen_tcs:
                     continue
-                seen_tcs.add(tc_id)
+                seen_tcs.add(tc)
                 t_c = cell.text.strip()
                 if t_c:
                     all_plain_texts.append(t_c)
@@ -5153,6 +5383,20 @@ def audit_word_docx(
                 f"WORD_TABLE_DROPPED: source has {src_tabs} data table(s), Word rendered only {data_table_count}."
             )
 
+    # Companion ai_declaration.docx synchronized audit (explicit path or sibling in same export dir)
+    ai_audit_res: Optional[Dict[str, Any]] = None
+    target_ai_p: Optional[pathlib.Path] = None
+    if ai_docx_path is not None:
+        target_ai_p = pathlib.Path(ai_docx_path)
+    elif docx_path.name.lower() != "ai_declaration.docx":
+        sib_ai = docx_path.parent / "ai_declaration.docx"
+        if sib_ai.is_file():
+            target_ai_p = sib_ai
+    if target_ai_p is not None and target_ai_p.is_file():
+        ai_audit_res = audit_ai_declaration_docx(target_ai_p)
+        errors.extend(ai_audit_res.get("errors") or [])
+        warnings.extend(ai_audit_res.get("warnings") or [])
+
     return {
         "passed": len(errors) == 0,
         "error_count": len(errors),
@@ -5168,6 +5412,7 @@ def audit_word_docx(
         "longtable_control_leak_count": longtable_leak_hits,
         "justify_soft_break_count": justify_soft_break_hits,
         "code_collapsed_count": code_collapsed_hits,
+        "ai_declaration_audit": ai_audit_res,
         "errors": errors[:30],
         "warnings": warnings[:20],
     }
@@ -5215,7 +5460,7 @@ def cmd_build_word(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         project_dir=project_dir,
         manuscript=manuscript,
     )
-    word_audit = audit_word_docx(main_docx, source_stats=manuscript.get("source_stats"))
+    word_audit = audit_word_docx(main_docx, source_stats=manuscript.get("source_stats"), ai_docx_path=ai_docx)
     ok_flag = main_docx.is_file() and ai_docx.is_file() and bool(word_audit.get("passed"))
     report = {
         "ok": ok_flag,
