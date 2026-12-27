@@ -27,8 +27,9 @@
 1. **统一取数与同源绑定**：
    - 提交版绘图脚本直接读取 `verified_ledger.json` 或阶段四实算结果表（开发期审图包装脚本经 `scripts/cumcm_plot_kit.py` 的 `load_verified_ledger()` 联检）；
    - 核对图内标注、坐标轴单位与小数位和 `verified_ledger.json` 完全一致，严禁手写猜测数组或擅自修改算法超参。
-2. **图类选型与模板复用**：
-   - 优先选用 `scripts/cumcm_plot_kit.py` 中对应题型的内置函数（如 `plot_profile_and_spacetime()`、`plot_geometric_regions()`、`plot_stacked_ablation()`、`plot_paired_sensitivity()`、`plot_sync_dispatch()`、`plot_evsi_waterfall()`、`plot_param_grid_heatmap()`、`plot_tornado_sensitivity()`、`plot_global_zoom_gantt()`、`plot_bound_convergence()`、`plot_eval_quadrant_and_weights()`）；
+2. **图类选型、出版级 3D 科研图与模板复用**：
+   - 优先选用 `scripts/cumcm_plot_kit.py` 中对应题型的内置 2D 函数（如 `plot_profile_and_spacetime()`、`plot_geometric_regions()`、`plot_stacked_ablation()`、`plot_paired_sensitivity()`、`plot_sync_dispatch()`、`plot_evsi_waterfall()`、`plot_param_grid_heatmap()`、`plot_tornado_sensitivity()`、`plot_global_zoom_gantt()`、`plot_bound_convergence()`、`plot_eval_quadrant_and_weights()`）；
+   - **出版级 3D 科研绘图与精细局部细节标注规范**：凡涉及**三维空间构型、双变量响应曲面、三维帕累托前沿、三维轨迹或地形高程场**的赛题，应主动高质量运用 3D 科研图呈现立体结构，**严禁以扁平 2D 图敷衍替代**，并逐项落实五要素（对应 `scripts/cumcm_plot_kit.py` 专用工具）：① 纯白或微灰背板加清晰浅灰虚线网格与无遮挡优选视角（`setup_cumcm_3d_ax`）；② 光照着色栅格曲面叠加底面等高线填充投影 `contourf`（`plot_3d_surface_with_contours`），或 3D 曲线加垂直虚线落线与底面阴影（`plot_3d_curve_with_droplines`）；③ 关键极值点、鞍点、临界交点与微小间隙采用精确 3D 投影引线加纯白底防撞标注框（`annotate_3d_detail`）；④ 关键局部微结构配合角落 2D 或 3D 局部放大插图（`add_3d_zoom_inset`）；⑤ 经 `check_mpl_collisions` 核查标注框零重叠、零出界；
    - 若需超出内置集合的特种科研复合图，按 `modelviz-skill` 工作流从本地模板目录召回候选、绑定真实数据列并生成独立适配脚本（不改动原模板），随后统一套用 `apply_cumcm_style()` 低饱和色板与宋体、Times New Roman 字族。
 3. **双层脚本分离、统一出口与防撞校验**：
    - **提交源码与开发审图双层分离**：面向提交的绘图源码（`04_code/src/plot_*.py`）必须保持纯净零外链，仅依赖标准科学计算与绘图库独立运行出图，严禁导入外部技能脚本路径；开发期调用 `scripts/cumcm_plot_kit.py`、`scripts/render_cumcm_figure.py` 等可视化审计工具的包装脚本，须统一置于 `drafts/audit_plots.py`；
@@ -89,6 +90,9 @@ python scripts/scifigure_bridge.py export-handoff --plan figure_plan.json --proj
 - **在线桌面协同**：若本机已启动 SciFigureStudio 桌面服务（默认地址由环境变量 `SCI_STUDIO_URL` 指定），可传入 `--push-live` 或直接通过 MCP 工具 `canvas_inspect` 检视当前画布元件坐标与人工锁定标记，再调用 `canvas_apply_ops` 执行精细移动、对齐分布、文本编辑、替换开源素材与连线调整，保留用户单步撤销点；
 - **离线无缝降级**：若未设置 `SCIFIGURE_STUDIO_DIR` 或桌面服务未运行，适配器自动回退至内置 `cumcm` 风格配置、`scripts/cumcm_icon_kit.py` 缓存图标库与 `scripts/cumcm_diagram_kit.py` 渲染引擎，保证整套流程图、机理图与可编辑包持续生成不中断；
 - **按需补充工具**：需要五区模型结构图或纯离线网页编辑页时衔接 `cumcm-visual-skill`；多子图拼版需拆单图用于局部复用时衔接 `figure-grid-split`（输出至独立子目录，不覆盖原图）。
+- **国赛思路图与算法流程图黑白逻辑风格与标准判断框纪律**：
+  - 国赛思路图与算法流程图的核心在于清晰呈现建模逻辑与分支控制，而非色彩多样化；**默认采用极简黑白或消色差学术风格**（深炭黑线框、纯白或极浅灰填充，全图至多允许 1 支极克制的低饱和点色标示关键终点，严禁五颜六色或粉彩卡片墙）；
+  - 当逻辑含条件判定、收敛检验或迭代回环时，规范采用**标准流程图五类符号**：① 圆角起止框（开始与结束）；② 矩形步骤框（建模与求解计算）；③ **菱形判断框**（条件判定，且不同顶点分别引出并清晰标注“是”与“否”出口分支）；④ 平行四边形（输入输出数据）；⑤ 圆柱框（参数数据库与外部附件表）；
 - **物理因果边语义核对与排版完整性纪律**：
   - 架构图与机理示意图的每一条有向箭头必须逐边核对物理因果语义，与正文方程的自变量到因变量映射方向及算法真实执行顺序（例如离散组装 → 求解 → 后处理重构）严格一致；图内公式变量严禁出现裸 ASCII 下划线下标，严禁任何箭杆、连线穿切文字标签；
   - 严禁靠硬截断中文词尾规避边界碰撞（避免产生残缺词组）；节点文字偏长时必须按语义折为两行（主标题加副标题）、采用两行平衡排布或适度加高画布与拉宽间距解决；

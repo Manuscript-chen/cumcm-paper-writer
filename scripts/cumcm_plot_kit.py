@@ -241,7 +241,10 @@ class _SafeMathtextFormatter(mticker.Formatter):
 def sanitize_log_axes(fig) -> None:
     """Ensure log/symlog & math-text tick formatters never emit SimSun U+2212 tofu glyphs."""
     for ax in fig.axes:
-        for axis in (ax.xaxis, ax.yaxis):
+        axes_objs = [ax.xaxis, ax.yaxis]
+        if hasattr(ax, "zaxis"):
+            axes_objs.append(ax.zaxis)
+        for axis in axes_objs:
             is_log = axis.get_scale() in ("log", "symlog")
             for getter, setter in (
                 (axis.get_major_formatter, axis.set_major_formatter),
@@ -264,7 +267,7 @@ def sanitize_log_axes(fig) -> None:
 
 
 def _rasterize_dense_artists_for_svg(fig, face_threshold: int = 1000) -> int:
-    """Rasterize high-density meshes/images before SVG save while preserving all axes/text as vectors."""
+    """Rasterize high-density meshes/3D surfaces/images before SVG save while preserving all axes/text as vectors."""
     rasterized_count = 0
     for ax in fig.axes:
         for img in ax.images:
@@ -273,7 +276,9 @@ def _rasterize_dense_artists_for_svg(fig, face_threshold: int = 1000) -> int:
                 rasterized_count += 1
         for col in ax.collections:
             cls_name = col.__class__.__name__
-            is_dense = cls_name == "QuadMesh"
+            if cls_name in ("QuadContourSet", "QuadContourSet3D"):
+                continue
+            is_dense = cls_name in ("QuadMesh", "Poly3DCollection")
             if not is_dense and hasattr(col, "get_paths"):
                 try:
                     paths = col.get_paths()
@@ -390,20 +395,54 @@ def despine(ax, keep_box: bool = False, grid: Optional[str] = "y") -> None:
         ax.grid(False)
 
 
+def sync_3d_annotations(fig) -> None:
+    """Refresh all dynamic 3D-to-2D projected callouts & 3D zoom-inset connectors before layout/save."""
+    for ax in fig.axes:
+        for txt in ax.texts:
+            if hasattr(txt, "sync_projection"):
+                try:
+                    txt.sync_projection()
+                except Exception:
+                    pass
+    for ln in list(getattr(fig, "lines", [])) + list(getattr(fig, "artists", [])):
+        if hasattr(ln, "sync_endpoints"):
+            try:
+                ln.sync_endpoints()
+            except Exception:
+                pass
+
+
 def check_mpl_collisions(fig) -> List[str]:
-    """Automated renderer-based bounding-box audit for Matplotlib text overlaps & clipping."""
+    """Automated renderer-based bounding-box audit for 2D & 3D Matplotlib text overlaps & clipping."""
     # Auto-sanitize log-axis formatters and any U+2212 in all figure texts first
     sanitize_log_axes(fig)
+    sync_3d_annotations(fig)
     for ax in fig.axes:
-        for t in list(ax.texts) + [ax.title, ax.xaxis.label, ax.yaxis.label]:
+        ax_lbls = [ax.title, ax.xaxis.label, ax.yaxis.label]
+        if hasattr(ax, "zaxis"):
+            ax_lbls.append(ax.zaxis.label)
+        for t in list(ax.texts) + ax_lbls:
             if t.get_text() and "\u2212" in t.get_text():
                 t.set_text(sanitize_label(t.get_text()))
+    fig.canvas.draw()
+    sync_3d_annotations(fig)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     fig_bbox = fig.get_window_extent(renderer)
     collisions = []
+    inset_axes_bbs = [
+        (oi, oax.get_window_extent(renderer))
+        for oi, oax in enumerate(fig.axes)
+        if oax.get_visible() and getattr(oax, "_cumcm_3d_inset", False)
+    ]
+    cbar_axes_bbs = [
+        (oi, oax.get_window_extent(renderer))
+        for oi, oax in enumerate(fig.axes)
+        if oax.get_visible() and _is_colorbar_axes(oax, fig)
+    ]
 
     for ai, ax in enumerate(fig.axes):
+        is_3d = hasattr(ax, "get_proj")
         boxes = []
         text_entries = []
         for t in ax.texts:
@@ -421,7 +460,7 @@ def check_mpl_collisions(fig) -> List[str]:
             # Check overflow outside figure canvas
             if bb.x0 < fig_bbox.x0 - 2 or bb.x1 > fig_bbox.x1 + 2 or bb.y0 < fig_bbox.y0 - 2 or bb.y1 > fig_bbox.y1 + 2:
                 collisions.append(f"CLIP_FIG[ax{ai}]: '{txt[:16]}'")
-        # Pairwise text-text overlap inside same axes
+        # Pairwise text-text overlap inside same axes (covers both 2D texts & 3D annotate_3d_detail boxes)
         for i in range(len(boxes)):
             for j in range(i + 1, len(boxes)):
                 n1, b1, _ = boxes[i]
@@ -430,6 +469,125 @@ def check_mpl_collisions(fig) -> List[str]:
                 oy = min(b1.y1, b2.y1) - max(b1.y0, b2.y0)
                 if ox > 2.5 and oy > 2.5:
                     collisions.append(f"OVERLAP_TEXT[ax{ai}]: '{n1}' <> '{n2}'")
+
+        # Dedicated Axes3D collision & quality audit branch
+        if is_3d:
+            # Check 3D callout boxes against inset axes, colorbars, and 3D axis/tick labels
+            lbl_bbs_3d = []
+            for lname, lobj in (("xlabel", ax.xaxis.label), ("ylabel", ax.yaxis.label), ("zlabel", ax.zaxis.label)):
+                if lobj is not None and lobj.get_visible() and lobj.get_text().strip():
+                    lbb = lobj.get_window_extent(renderer)
+                    if lbb.width > 1.0 and lbb.height > 1.0:
+                        lbl_bbs_3d.append((lname, lobj.get_text().strip()[:14], lbb))
+            tick_bbs_3d = []
+            for t_axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                for tl in t_axis.get_ticklabels():
+                    if tl is not None and tl.get_visible() and tl.get_text().strip():
+                        tbb = tl.get_window_extent(renderer)
+                        if tbb.width > 1.0 and tbb.height > 1.0:
+                            tick_bbs_3d.append((tl.get_text().strip()[:10], tbb))
+            for n1, b1, _ in boxes:
+                for oi, ibb in inset_axes_bbs:
+                    ox = min(b1.x1, ibb.x1) - max(b1.x0, ibb.x0)
+                    oy = min(b1.y1, ibb.y1) - max(b1.y0, ibb.y0)
+                    if ox > 2.5 and oy > 2.5:
+                        collisions.append(f"CALLOUT_OVER_INSET[ax{ai}]: 3D callout '{n1}' overlaps inset ax{oi}")
+                        break
+                for oi, cbb in cbar_axes_bbs:
+                    ox = min(b1.x1, cbb.x1) - max(b1.x0, cbb.x0)
+                    oy = min(b1.y1, cbb.y1) - max(b1.y0, cbb.y0)
+                    if ox > 2.5 and oy > 2.5:
+                        collisions.append(f"CALLOUT_OVER_COLORBAR[ax{ai}]: 3D callout '{n1}' overlaps colorbar ax{oi}")
+                        break
+                for lname, ltxt, lbb in lbl_bbs_3d:
+                    ox = min(b1.x1, lbb.x1) - max(b1.x0, lbb.x0)
+                    oy = min(b1.y1, lbb.y1) - max(b1.y0, lbb.y0)
+                    if ox > 2.5 and oy > 2.5:
+                        collisions.append(f"CALLOUT_OVER_3D_LABEL[ax{ai}]: 3D callout '{n1}' overlaps {lname} '{ltxt}'")
+                        break
+                for ttxt, tbb in tick_bbs_3d:
+                    ox = min(b1.x1, tbb.x1) - max(b1.x0, tbb.x0)
+                    oy = min(b1.y1, tbb.y1) - max(b1.y0, tbb.y0)
+                    if ox > 3.0 and oy > 3.0:
+                        collisions.append(f"CALLOUT_OVER_3D_TICK[ax{ai}]: 3D callout '{n1}' overlaps 3D tick '{ttxt}'")
+                        break
+            # Check 3D callout leader arrows slicing across 3D axis labels
+            for tobj, ttxt_full, _, _ in text_entries:
+                ap = getattr(tobj, "arrow_patch", None)
+                if ap is None or not ap.get_visible() or not lbl_bbs_3d:
+                    continue
+                try:
+                    ap_path = ap.get_path()
+                    if ap_path is None or len(ap_path.vertices) < 2:
+                        continue
+                    interp = ap_path.interpolated(24)
+                    pts_a = ap.get_transform().transform(interp.vertices)
+                    if len(pts_a) >= 6:
+                        trim = max(1, len(pts_a) // 10)
+                        interior = pts_a[trim:-trim]
+                    else:
+                        interior = pts_a
+                    for lname, ltxt, lbb in lbl_bbs_3d:
+                        inside_a = (
+                            (interior[:, 0] > lbb.x0 + 1.0) & (interior[:, 0] < lbb.x1 - 1.0)
+                            & (interior[:, 1] > lbb.y0 + 1.0) & (interior[:, 1] < lbb.y1 - 1.0)
+                        )
+                        if int(np.sum(inside_a)) >= 2:
+                            collisions.append(
+                                f"ARROW_OVER_3D_LABEL[ax{ai}]: 3D callout '{ttxt_full[:14]}' leader crosses {lname} '{ltxt}'"
+                            )
+                            break
+                except Exception:
+                    pass
+            # Check legend overlap with 3D callout boxes & title
+            leg_3d = ax.get_legend()
+            if leg_3d is not None and leg_3d.get_visible():
+                lbb = leg_3d.get_window_extent(renderer)
+                for n1, b1, _ in boxes:
+                    ox = min(b1.x1, lbb.x1) - max(b1.x0, lbb.x0)
+                    oy = min(b1.y1, lbb.y1) - max(b1.y0, lbb.y0)
+                    if ox > 2.5 and oy > 2.5:
+                        collisions.append(f"TEXT_OVER_LEGEND[ax{ai}]: 3D callout '{n1}' overlaps legend")
+                if ax.title.get_text().strip() and ax.title.get_visible():
+                    tbb = ax.title.get_window_extent(renderer)
+                    if tbb.width > 0 and tbb.height > 0:
+                        ox = min(tbb.x1, lbb.x1) - max(tbb.x0, lbb.x0)
+                        oy = min(tbb.y1, lbb.y1) - max(tbb.y0, lbb.y0)
+                        if ox > 2.5 and oy > 2.0:
+                            collisions.append(f"LEGEND_OVER_TITLE[ax{ai}]: legend overlaps 3D title")
+            # Check raw ASCII math & '--' across 3D annotations, title, and x/y/z axis labels
+            leg_texts_3d = list(leg_3d.get_texts()) if (leg_3d is not None and leg_3d.get_visible()) else []
+            text_objs_3d = list(ax.texts) + [ax.title, ax.xaxis.label, ax.yaxis.label, ax.zaxis.label] + leg_texts_3d
+            for tobj in text_objs_3d:
+                if tobj is None or not tobj.get_visible():
+                    continue
+                raw_txt = tobj.get_text().strip()
+                if not raw_txt:
+                    continue
+                non_math = re.sub(r"\$[^$\n]+\$", " ", raw_txt)
+                m_dh = _RAW_DOUBLE_HYPHEN_RE.search(non_math)
+                if m_dh:
+                    collisions.append(
+                        f"RAW_DOUBLE_HYPHEN[ax{ai}]: literal '{m_dh.group(0)}' in '{raw_txt[:22]}' "
+                        f"(replace '--' with en-dash '–' or em-dash '—')"
+                    )
+                if _FILE_EXT_RE.search(raw_txt):
+                    continue
+                m_raw = _RAW_ASCII_MATH_RE.search(non_math)
+                if m_raw:
+                    collisions.append(
+                        f"RAW_ASCII_MATH_LABEL[ax{ai}]: unrendered ASCII math '{m_raw.group(0)}' in '{raw_txt[:22]}' (wrap in LaTeX $...$)"
+                    )
+            # Check diverging colormap misused on strictly non-negative 3D surfaces/contours
+            DIVERGING_CMAPS_3D = {"coolwarm", "RdYlBu", "RdYlBu_r", "bwr", "seismic", "PiYG", "PRGn", "BrBG", "RdBu", "RdBu_r"}
+            for mappable in list(ax.collections):
+                if hasattr(mappable, "get_cmap") and hasattr(mappable, "get_clim"):
+                    cname = getattr(mappable.get_cmap(), "name", "")
+                    if cname in DIVERGING_CMAPS_3D:
+                        cmin, cmax = mappable.get_clim()
+                        if cmin is not None and cmax is not None and cmin >= 0 and cmax > cmin:
+                            collisions.append(f"DIVERGING_ON_NONNEG[ax{ai}]: diverging cmap '{cname}' used on non-negative 3D data [{cmin:g},{cmax:g}]")
+            continue
         # Check boxed callouts overlapping tall bar patches OR covering plotted marker/scatter data points
         bar_bbs = []
         hatched_bar_bbs = []
@@ -596,6 +754,7 @@ def check_mpl_collisions(fig) -> List[str]:
                         break
 
         # Check axis labels colliding with neighboring axes tick labels (note: outer edges expand via bbox_inches='tight')
+        is_inset_ax = bool(getattr(ax, "_cumcm_3d_inset", False))
         for lbl_obj in (ax.xaxis.label, ax.yaxis.label):
             ltxt = lbl_obj.get_text().strip()
             if ltxt and lbl_obj.get_visible():
@@ -603,6 +762,9 @@ def check_mpl_collisions(fig) -> List[str]:
                 if lbb.width > 0:
                     for oj, oax in enumerate(fig.axes):
                         if oj == ai:
+                            continue
+                        # An intentional 3D zoom inset sits inside the quiet corner of its parent 3D axes viewport
+                        if is_inset_ax and hasattr(oax, "get_proj"):
                             continue
                         obb = oax.get_window_extent(renderer)
                         if (min(lbb.x1, obb.x1) - max(lbb.x0, obb.x0)) > 4.0 and (min(lbb.y1, obb.y1) - max(lbb.y0, obb.y0)) > 4.0:
@@ -990,18 +1152,23 @@ def check_mpl_collisions(fig) -> List[str]:
     if len(fig.axes) >= 2:
         ax_elems = []
         for ai, ax in enumerate(fig.axes):
-            for kind, obj in (("title", ax.title), ("xlabel", ax.xaxis.label), ("ylabel", ax.yaxis.label)):
+            is_3d_ax = hasattr(ax, "get_proj")
+            lbl_pairs = [("title", ax.title), ("xlabel", ax.xaxis.label), ("ylabel", ax.yaxis.label)]
+            if is_3d_ax and hasattr(ax, "zaxis"):
+                lbl_pairs.append(("zlabel", ax.zaxis.label))
+            for kind, obj in lbl_pairs:
                 txt = obj.get_text().strip()
                 if txt and obj.get_visible():
                     bb = obj.get_window_extent(renderer)
                     if bb.width > 0 and bb.height > 0:
                         ax_elems.append((ai, kind, txt[:14], bb))
-            for tl in ax.get_xticklabels() + ax.get_yticklabels():
-                txt = tl.get_text().strip()
-                if txt and tl.get_visible():
-                    bb = tl.get_window_extent(renderer)
-                    if bb.width > 0 and bb.height > 0:
-                        ax_elems.append((ai, "tick", txt[:10], bb))
+            if not is_3d_ax:
+                for tl in ax.get_xticklabels() + ax.get_yticklabels():
+                    txt = tl.get_text().strip()
+                    if txt and tl.get_visible():
+                        bb = tl.get_window_extent(renderer)
+                        if bb.width > 0 and bb.height > 0:
+                            ax_elems.append((ai, "tick", txt[:10], bb))
         seen_cross = set()
         for i in range(len(ax_elems)):
             ai, k1, t1, b1 = ax_elems[i]
@@ -1205,6 +1372,111 @@ def _export_plot_pptx(fig, pptx_path: str, title: str = "") -> None:
         ax_h = max(1.7, (pos.height / span_y) * sl_h - (0.16 if len(data_axes) > 1 else 0.0))
         ax_l = min(ax_l, 13.0 - ax_w)
         ax_t = min(ax_t, 7.25 - ax_h)
+
+        # ---- CASE 0: Native Editable 3D Projection Frame + Vector Curves & Callouts (Axes3D, ZERO PNGs!) ----
+        if hasattr(ax, "get_proj"):
+            from mpl_toolkits.mplot3d import proj3d as _proj3d
+            sub_tb = slide.shapes.add_textbox(Inches(ax_l), Inches(ax_t), Inches(ax_w), Inches(0.32))
+            rr = sub_tb.text_frame.paragraphs[0].add_run()
+            rr.text = ax.get_title() or f"三维空间视图 {ai + 1}"
+            _style_run(rr, pt=10.5, bold=True, color="#1D446B", ea="黑体")
+
+            frame = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(ax_l), Inches(ax_t + 0.34),
+                Inches(ax_w), Inches(max(1.2, ax_h - 0.62)),
+            )
+            frame.fill.solid()
+            frame.fill.fore_color.rgb = _rgb("#FAFCFE")
+            frame.line.color.rgb = _rgb("#CBD5E1")
+            frame.line.width = Pt(0.8)
+
+            ax_bb_3d = ax.get_window_extent(fig.canvas.get_renderer())
+            bw_3d = max(1.0, float(ax_bb_3d.width))
+            bh_3d = max(1.0, float(ax_bb_3d.height))
+
+            def _disp_to_slide(px_d, py_d):
+                u = max(0.02, min(0.98, (float(px_d) - float(ax_bb_3d.x0)) / bw_3d))
+                v = max(0.02, min(0.98, (float(py_d) - float(ax_bb_3d.y0)) / bh_3d))
+                sx = ax_l + u * ax_w
+                sy = ax_t + 0.34 + (1.0 - v) * max(1.2, ax_h - 0.62)
+                return sx, sy
+
+            # Project 3D polylines into native editable straight connectors
+            for ln in ax.lines[:20]:
+                if not ln.get_visible() or not hasattr(ln, "get_data_3d"):
+                    continue
+                try:
+                    x3, y3, z3 = ln.get_data_3d()
+                    x3 = np.asarray(x3, float)
+                    y3 = np.asarray(y3, float)
+                    z3 = np.asarray(z3, float)
+                    m3 = np.isfinite(x3) & np.isfinite(y3) & np.isfinite(z3)
+                    x3, y3, z3 = x3[m3], y3[m3], z3[m3]
+                    if len(x3) < 2:
+                        continue
+                    step = max(1, len(x3) // 24)
+                    idx_s = list(range(0, len(x3), step))
+                    if idx_s[-1] != len(x3) - 1:
+                        idx_s.append(len(x3) - 1)
+                    x2, y2, _ = _proj3d.proj_transform(x3[idx_s], y3[idx_s], z3[idx_s], ax.get_proj())
+                    pts_d = ax.transData.transform(np.column_stack([x2, y2]))
+                    hx = _rgba_to_hex(plt.matplotlib.colors.to_rgba(ln.get_color()), "#1D446B")
+                    for k in range(len(pts_d) - 1):
+                        p1x, p1y = _disp_to_slide(pts_d[k, 0], pts_d[k, 1])
+                        p2x, p2y = _disp_to_slide(pts_d[k + 1, 0], pts_d[k + 1, 1])
+                        conn = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(p1x), Inches(p1y), Inches(p2x), Inches(p2y))
+                        conn.line.color.rgb = _rgb(hx)
+                        conn.line.width = Pt(max(0.8, float(ln.get_linewidth() or 1.2) * 0.75))
+                except Exception:
+                    continue
+
+            # Export 3D callouts & texts as native editable PPTX textboxes + leader connectors
+            rend_3d = fig.canvas.get_renderer()
+            for txt_obj in ax.texts[:24]:
+                ts = txt_obj.get_text().strip()
+                if not ts or not txt_obj.get_visible():
+                    continue
+                try:
+                    tbb = txt_obj.get_window_extent(rend_3d)
+                    tcx, tcy = _disp_to_slide(0.5 * (tbb.x0 + tbb.x1), 0.5 * (tbb.y0 + tbb.y1))
+                    box_w_in = max(1.15, min(2.6, (tbb.width / bw_3d) * ax_w + 0.25))
+                    box_h_in = max(0.32, min(0.85, (tbb.height / bh_3d) * ax_h + 0.14))
+                    bx = max(ax_l + 0.05, min(ax_l + ax_w - box_w_in - 0.05, tcx - box_w_in / 2.0))
+                    by = max(ax_t + 0.36, min(ax_t + ax_h - 0.32 - box_h_in, tcy - box_h_in / 2.0))
+                    if getattr(txt_obj, "_cumcm_3d_callout", False) and hasattr(txt_obj, "_target_xyz"):
+                        x2, y2, _ = _proj3d.proj_transform(*txt_obj._target_xyz, ax.get_proj())
+                        tx_d, ty_d = ax.transData.transform((x2, y2))
+                        pt_sx, pt_sy = _disp_to_slide(tx_d, ty_d)
+                        ldr = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(tcx), Inches(tcy), Inches(pt_sx), Inches(pt_sy))
+                        ldr.line.color.rgb = _rgb("#475569")
+                        ldr.line.width = Pt(0.9)
+                    shp_t = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(bx), Inches(by), Inches(box_w_in), Inches(box_h_in))
+                    shp_t.fill.solid()
+                    shp_t.fill.fore_color.rgb = _rgb("#FFFFFF")
+                    shp_t.line.color.rgb = _rgb("#475569")
+                    shp_t.line.width = Pt(0.75)
+                    shp_t.text_frame.word_wrap = True
+                    shp_t.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                    for li, line_s in enumerate(ts.splitlines()):
+                        p_t = shp_t.text_frame.paragraphs[0] if li == 0 else shp_t.text_frame.add_paragraph()
+                        p_t.alignment = PP_ALIGN.CENTER
+                        r_t = p_t.add_run()
+                        r_t.text = line_s
+                        _style_run(r_t, pt=8.0, bold=False, color="#1F2933")
+                except Exception:
+                    continue
+
+            axes_note = " | ".join(
+                s for s in (ax.get_xlabel(), ax.get_ylabel(), ax.get_zlabel()) if str(s or "").strip()
+            )
+            if axes_note:
+                xlb = slide.shapes.add_textbox(Inches(ax_l), Inches(ax_t + ax_h - 0.25), Inches(ax_w), Inches(0.24))
+                xlb.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+                xr = xlb.text_frame.paragraphs[0].add_run()
+                xr.text = axes_note
+                _style_run(xr, pt=8.2, bold=False, color="#334155")
+            continue
 
         bar_containers = [c for c in ax.containers if isinstance(c, BarContainer) and len(c.patches) > 0]
         has_images = len(ax.images) > 0
@@ -1539,6 +1811,7 @@ def save_cumcm_fig(fig, out_dir: str, stem: str, dpi: int = 600,
     """Export vector PDF + 600 DPI PNG + B&W gray PNG + editable SVG (text preserved) & native editable PPTX."""
     os.makedirs(out_dir, exist_ok=True)
     sanitize_log_axes(fig)
+    sync_3d_annotations(fig)
     collisions = check_mpl_collisions(fig) if audit else []
 
     pdf_path = os.path.join(out_dir, f"{stem}.pdf")
@@ -1550,16 +1823,29 @@ def save_cumcm_fig(fig, out_dir: str, stem: str, dpi: int = 600,
     svg_path = os.path.join(editable_dir, f"{stem}.svg")
     pptx_path = os.path.join(editable_dir, f"{stem}.pptx")
 
+    has_3d = any(hasattr(ax, "get_proj") for ax in fig.axes)
+    eff_pad = 0.28 if has_3d else 0.14
+    extra_artists = []
+    if has_3d:
+        for ax in fig.axes:
+            if hasattr(ax, "get_proj"):
+                for lbl_obj in (ax.xaxis.label, ax.yaxis.label, ax.zaxis.label):
+                    if lbl_obj is not None and lbl_obj.get_visible() and lbl_obj.get_text().strip():
+                        extra_artists.append(lbl_obj)
+    save_kw = {"bbox_inches": "tight", "pad_inches": eff_pad, "facecolor": "white"}
+    if extra_artists:
+        save_kw["bbox_extra_artists"] = extra_artists
+
     if save_pdf:
-        fig.savefig(pdf_path, format="pdf", bbox_inches="tight", pad_inches=0.14, facecolor="white")
-    fig.savefig(png_path, format="png", dpi=dpi, bbox_inches="tight", pad_inches=0.14, facecolor="white")
+        fig.savefig(pdf_path, format="pdf", **save_kw)
+    fig.savefig(png_path, format="png", dpi=dpi, **save_kw)
     if save_gray:
         Image.open(png_path).convert("L").save(gray_path)
     if save_editable:
         os.makedirs(editable_dir, exist_ok=True)
         _rasterize_dense_artists_for_svg(fig, face_threshold=1000)
         plt.rcParams["svg.fonttype"] = "none"
-        fig.savefig(svg_path, format="svg", dpi=300, bbox_inches="tight", pad_inches=0.14, facecolor="white")
+        fig.savefig(svg_path, format="svg", dpi=300, **save_kw)
         if os.path.isfile(svg_path):
             svg_bytes = os.path.getsize(svg_path)
             if svg_bytes > 5 * 1024 * 1024:
@@ -2188,3 +2474,490 @@ def plot_eval_quadrant_and_weights(
     ax2.set_title(title_right)
     despine(ax2, keep_box=False, grid="x")
     return fig
+
+
+# =============================================================================
+# PUBLICATION-GRADE 3D SCIENTIFIC PLOTTING & PRECISION DETAIL CALLOUT TOOLKIT
+# =============================================================================
+
+class _Live3DAnnotation(matplotlib.text.Annotation):
+    """3D-anchored 2D annotation whose leader tip tracks proj3d.proj_transform live at every draw."""
+
+    def __init__(self, text: str, xyz: Tuple[float, float, float], *args, **kwargs):
+        self._target_xyz = (float(xyz[0]), float(xyz[1]), float(xyz[2]))
+        self._cumcm_3d_callout = True
+        super().__init__(text, xy=(0.0, 0.0), *args, **kwargs)
+
+    def sync_projection(self) -> None:
+        if self.axes is not None and hasattr(self.axes, "get_proj"):
+            from mpl_toolkits.mplot3d import proj3d
+            x2, y2, _ = proj3d.proj_transform(*self._target_xyz, self.axes.get_proj())
+            self.xy = (float(x2), float(y2))
+
+    def draw(self, renderer) -> None:
+        self.sync_projection()
+        super().draw(renderer)
+
+
+class _Live3DInsetConnector(matplotlib.lines.Line2D):
+    """Figure-level dashed zoom leader dynamically linking a 3D point to a 2D inset frame corner."""
+
+    def __init__(self, ax3d, inset_ax, target_xyz: Tuple[float, float, float], corner_slot: int = 0,
+                 explicit_corner: str = "", **kwargs):
+        self._ax3d = ax3d
+        self._inset_ax = inset_ax
+        self._target_xyz = (float(target_xyz[0]), float(target_xyz[1]), float(target_xyz[2]))
+        self._corner_slot = int(corner_slot)
+        self._explicit_corner = str(explicit_corner or "")
+        super().__init__([0.0, 0.0], [0.0, 0.0], **kwargs)
+
+    def _pick_corner(self, fx: float, fy: float, pos) -> Tuple[float, float]:
+        corners = {
+            "tl": (pos.x0, pos.y1),
+            "tr": (pos.x1, pos.y1),
+            "bl": (pos.x0, pos.y0),
+            "br": (pos.x1, pos.y0),
+        }
+        if self._explicit_corner in corners:
+            return corners[self._explicit_corner]
+        # Tangent magnifying-cone corners so dashed leaders never cut across inset content
+        if fx < pos.x0:
+            if fy < pos.y0:
+                pair = ("tl", "br")
+            elif fy > pos.y1:
+                pair = ("tr", "bl")
+            else:
+                pair = ("tl", "bl")
+        elif fx > pos.x1:
+            if fy < pos.y0:
+                pair = ("tr", "bl")
+            elif fy > pos.y1:
+                pair = ("tl", "br")
+            else:
+                pair = ("tr", "br")
+        else:
+            pair = ("bl", "br") if fy < pos.y0 else ("tl", "tr")
+        return corners[pair[self._corner_slot % 2]]
+
+    def sync_endpoints(self) -> None:
+        if self.figure is None or self._ax3d is None or self._inset_ax is None:
+            return
+        from mpl_toolkits.mplot3d import proj3d
+        x2, y2, _ = proj3d.proj_transform(*self._target_xyz, self._ax3d.get_proj())
+        px_d, py_d = self._ax3d.transData.transform((float(x2), float(y2)))
+        fx, fy = self.figure.transFigure.inverted().transform((float(px_d), float(py_d)))
+        pos = self._inset_ax.get_position()
+        cx, cy = self._pick_corner(float(fx), float(fy), pos)
+        self.set_data([float(fx), float(cx)], [float(fy), float(cy)])
+
+    def draw(self, renderer) -> None:
+        self.sync_endpoints()
+        super().draw(renderer)
+
+
+def _ensure_3d_draw_hook(fig) -> None:
+    """Attach an idempotent draw_event callback so interactive/non-kit saves also refresh 3D callouts."""
+    if fig is None or getattr(fig, "_cumcm_3d_draw_hooked", False):
+        return
+    def _on_draw(_event):
+        sync_3d_annotations(fig)
+    try:
+        fig.canvas.mpl_connect("draw_event", _on_draw)
+        fig._cumcm_3d_draw_hooked = True
+    except Exception:
+        pass
+
+
+def setup_cumcm_3d_ax(
+    ax,
+    xlabel: str = "",
+    ylabel: str = "",
+    zlabel: str = "",
+    elev: float = 26,
+    azim: float = -56,
+    box_aspect: Tuple[float, float, float] = (1.18, 1.0, 0.78),
+    grid_alpha: float = 0.45,
+    pane_color: Tuple[float, float, float, float] = (0.985, 0.99, 0.995, 0.85),
+    pane_edgecolor: str = "#CBD5E1",
+    labelpad: Tuple[float, float, float] = (8.0, 8.0, 7.0),
+    tick_pad: Tuple[float, float, float] = (2.0, 2.0, 3.0),
+    tick_labelsize: float = 8.0,
+    label_fontsize: float = 9.0,
+    max_ticks: Optional[int] = 5,
+):
+    """Configure a Matplotlib Axes3D with clean near-white panes, crisp light grid, and non-overlapping 3D labels."""
+    ax.set_facecolor("white")
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.pane.set_facecolor(pane_color)
+        axis.pane.set_edgecolor(pane_edgecolor)
+        axis.pane.set_linewidth(0.75)
+        axis.line.set_color("#334155")
+        axis.line.set_linewidth(0.85)
+        axis._axinfo["grid"].update({
+            "color": "#CBD5E1",
+            "linestyle": "--",
+            "linewidth": 0.55,
+            "alpha": float(grid_alpha),
+        })
+        if max_ticks is not None and max_ticks >= 3:
+            axis.set_major_locator(mticker.MaxNLocator(nbins=int(max_ticks)))
+
+    ax.view_init(elev=float(elev), azim=float(azim))
+    if box_aspect is not None:
+        ax.set_box_aspect(box_aspect)
+
+    lp = labelpad if isinstance(labelpad, (tuple, list)) and len(labelpad) == 3 else (float(labelpad),) * 3
+    tp = tick_pad if isinstance(tick_pad, (tuple, list)) and len(tick_pad) == 3 else (float(tick_pad),) * 3
+    if xlabel:
+        ax.set_xlabel(sanitize_label(xlabel), fontsize=label_fontsize, labelpad=lp[0], color=CUMCM_COLORS["dark"])
+    if ylabel:
+        ax.set_ylabel(sanitize_label(ylabel), fontsize=label_fontsize, labelpad=lp[1], color=CUMCM_COLORS["dark"])
+    if zlabel:
+        ax.set_zlabel(sanitize_label(zlabel), fontsize=label_fontsize, labelpad=lp[2], color=CUMCM_COLORS["dark"])
+
+    ax.tick_params(axis="x", pad=tp[0], labelsize=tick_labelsize, colors=CUMCM_COLORS["dark"])
+    ax.tick_params(axis="y", pad=tp[1], labelsize=tick_labelsize, colors=CUMCM_COLORS["dark"])
+    ax.tick_params(axis="z", pad=tp[2], labelsize=tick_labelsize, colors=CUMCM_COLORS["dark"])
+    return ax
+
+
+def plot_3d_surface_with_contours(
+    ax,
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    cmap: str = "viridis",
+    z_offset: Optional[float] = None,
+    add_contours: bool = True,
+    add_colorbar: bool = True,
+    cb_label: str = "",
+    shade: bool = True,
+    rstride: int = 1,
+    cstride: int = 1,
+    alpha: float = 0.92,
+    edgecolor: str = "none",
+    rasterized: bool = True,
+    levels: int = 14,
+    light_azdeg: float = 315.0,
+    light_altdeg: float = 45.0,
+    cb_shrink: float = 0.64,
+    cb_pad: float = 0.08,
+    cb_aspect: int = 18,
+) -> Dict[str, object]:
+    """Plot a shaded, SVG-safe 3D surface with base contourf+contour projection and compact colorbar."""
+    from matplotlib.colors import LightSource, Normalize
+    from matplotlib.cm import ScalarMappable
+
+    Xa, Ya, Za = np.asarray(X, float), np.asarray(Y, float), np.asarray(Z, float)
+    zmin = float(np.nanmin(Za))
+    zmax = float(np.nanmax(Za))
+    z_span = max(1e-9, zmax - zmin)
+    cm_obj = plt.get_cmap(cmap) if isinstance(cmap, str) else cmap
+    norm = Normalize(vmin=zmin, vmax=zmax)
+
+    lw_edge = 0.25 if edgecolor not in (None, "none", "") else 0.0
+    if shade:
+        ls = LightSource(azdeg=float(light_azdeg), altdeg=float(light_altdeg))
+        rgb = ls.shade(Za, cmap=cm_obj, vert_exag=0.30, blend_mode="soft", vmin=zmin, vmax=zmax)
+        if alpha < 1.0:
+            rgb[..., 3] = float(alpha)
+        surf = ax.plot_surface(
+            Xa, Ya, Za,
+            facecolors=rgb,
+            rstride=rstride,
+            cstride=cstride,
+            shade=False,
+            edgecolor=edgecolor,
+            linewidth=lw_edge,
+            antialiased=True,
+            zorder=4,
+        )
+    else:
+        surf = ax.plot_surface(
+            Xa, Ya, Za,
+            cmap=cm_obj,
+            norm=norm,
+            rstride=rstride,
+            cstride=cstride,
+            alpha=float(alpha),
+            edgecolor=edgecolor,
+            linewidth=lw_edge,
+            antialiased=True,
+            zorder=4,
+        )
+    if rasterized:
+        surf.set_rasterized(True)
+
+    eff_z_offset = float(z_offset) if z_offset is not None else (zmin - 0.26 * z_span)
+    cf = cl = None
+    if add_contours:
+        cf = ax.contourf(
+            Xa, Ya, Za,
+            zdir="z",
+            offset=eff_z_offset,
+            levels=int(levels),
+            cmap=cm_obj,
+            vmin=zmin,
+            vmax=zmax,
+            alpha=0.72,
+            zorder=1,
+        )
+        cl = ax.contour(
+            Xa, Ya, Za,
+            zdir="z",
+            offset=eff_z_offset,
+            levels=max(6, int(levels) // 2),
+            colors="#334155",
+            linewidths=0.55,
+            alpha=0.65,
+            zorder=2,
+        )
+        cur_lo, cur_hi = ax.get_zlim()
+        ax.set_zlim(min(cur_lo, eff_z_offset), max(cur_hi, zmax + 0.08 * z_span))
+
+    mappable = ScalarMappable(norm=norm, cmap=cm_obj)
+    mappable.set_array(Za)
+    cb = None
+    if add_colorbar:
+        cb = ax.figure.colorbar(mappable, ax=ax, shrink=cb_shrink, aspect=cb_aspect, pad=cb_pad)
+        cb.outline.set_linewidth(0.65)
+        cb.outline.set_edgecolor("#475569")
+        cb.ax.tick_params(labelsize=7.8, colors=CUMCM_COLORS["dark"])
+        if cb_label:
+            cb.set_label(sanitize_label(cb_label), fontsize=8.6, labelpad=6.0, color=CUMCM_COLORS["dark"])
+
+    return {
+        "surface": surf,
+        "contourf": cf,
+        "contour": cl,
+        "colorbar": cb,
+        "z_offset": eff_z_offset,
+        "mappable": mappable,
+    }
+
+
+def plot_3d_curve_with_droplines(
+    ax,
+    x: Sequence[float],
+    y: Sequence[float],
+    z: Sequence[float],
+    color: Optional[str] = None,
+    linewidth: float = 2.0,
+    dropline_indices: Optional[Sequence[int]] = None,
+    shadow_z: Optional[float] = None,
+    marker_indices: Optional[Sequence[int]] = None,
+    label: Optional[str] = None,
+    shadow_color: str = "#94A3B8",
+    dropline_color: str = "#64748B",
+    marker_color: Optional[str] = None,
+    marker: str = "o",
+    markersize: float = 34.0,
+    zorder: int = 6,
+) -> Dict[str, object]:
+    """Plot a 3D trajectory/Pareto curve with floor shadow projection, vertical dashed droplines, and key markers."""
+    xa = np.asarray(x, float).ravel()
+    ya = np.asarray(y, float).ravel()
+    za = np.asarray(z, float).ravel()
+    n = len(xa)
+    col = color or CUMCM_COLORS["navy"]
+    zmin, zmax = float(np.nanmin(za)), float(np.nanmax(za))
+    z_span = max(1e-9, zmax - zmin)
+    if shadow_z is None:
+        cur_lo, _ = ax.get_zlim()
+        min_drop = zmin - z_span * 0.05
+        max_drop = zmin - z_span * 2.0
+        eff_shadow_z = cur_lo if (max_drop < cur_lo < min_drop) else (zmin - 0.20 * z_span)
+    else:
+        eff_shadow_z = float(shadow_z)
+
+    shadow_line, = ax.plot(
+        xa, ya, np.full_like(za, eff_shadow_z),
+        color=shadow_color, linewidth=max(1.0, linewidth * 0.62),
+        linestyle="-", alpha=0.68, zorder=2,
+    )
+    main_line, = ax.plot(
+        xa, ya, za,
+        color=col, linewidth=float(linewidth),
+        label=sanitize_label(label) if label else None,
+        zorder=zorder,
+    )
+
+    if dropline_indices is None and n >= 2:
+        k_drop = min(5, n)
+        drop_idx = [int(i) for i in np.linspace(0, n - 1, k_drop, dtype=int)]
+    else:
+        drop_idx = [int(i) for i in (dropline_indices or []) if 0 <= int(i) < n]
+
+    drop_lines = []
+    if drop_idx:
+        for idx in drop_idx:
+            dl, = ax.plot(
+                [xa[idx], xa[idx]], [ya[idx], ya[idx]], [eff_shadow_z, za[idx]],
+                color=dropline_color, linestyle="--", linewidth=0.85, alpha=0.75, zorder=3,
+            )
+            drop_lines.append(dl)
+        ax.scatter(
+            xa[drop_idx], ya[drop_idx], np.full(len(drop_idx), eff_shadow_z),
+            s=18.0, facecolors="white", edgecolors=dropline_color, linewidths=1.0,
+            depthshade=False, zorder=4,
+        )
+
+    mk_idx = drop_idx if marker_indices is None else [int(i) for i in marker_indices if 0 <= int(i) < n]
+    mk_artist = None
+    if mk_idx:
+        mk_artist = ax.scatter(
+            xa[mk_idx], ya[mk_idx], za[mk_idx],
+            s=float(markersize), color=marker_color or col, marker=marker,
+            edgecolors="white", linewidths=0.9, depthshade=False, zorder=zorder + 2,
+        )
+
+    cur_lo, cur_hi = ax.get_zlim()
+    ax.set_zlim(min(cur_lo, eff_shadow_z), max(cur_hi, zmax + 0.08 * z_span))
+    return {
+        "line": main_line,
+        "shadow": shadow_line,
+        "droplines": drop_lines,
+        "markers": mk_artist,
+        "shadow_z": eff_shadow_z,
+    }
+
+
+def annotate_3d_detail(
+    ax,
+    xyz: Tuple[float, float, float],
+    xytext_ax: Tuple[float, float],
+    text: str,
+    color: str = "#1F2937",
+    marker_color: str = "#C0392B",
+    fontsize: float = 8.5,
+    rad: float = 0.14,
+    highlight_point: bool = True,
+    box_fc: str = "white",
+    box_ec: str = "#475569",
+    marker: str = "o",
+    marker_size: float = 48.0,
+    ha: str = "auto",
+    va: str = "auto",
+    arrow_lw: float = 1.05,
+    drop_to_z: Optional[float] = None,
+    drop_color: str = "#64748B",
+):
+    """Anchor a collision-safe white-boxed 2D detail callout to an exact 3D point via live proj3d projection."""
+    tx, ty, tz = float(xyz[0]), float(xyz[1]), float(xyz[2])
+    ax_u, ax_v = float(xytext_ax[0]), float(xytext_ax[1])
+
+    if drop_to_z is not None:
+        dz = float(drop_to_z)
+        ax.plot([tx, tx], [ty, ty], [dz, tz], color=drop_color, linestyle="--", linewidth=0.9, alpha=0.82, zorder=8)
+        ax.scatter([tx], [ty], [dz], s=22.0, facecolors="white", edgecolors=marker_color, linewidths=1.1, depthshade=False, zorder=9)
+
+    if highlight_point:
+        ax.scatter(
+            [tx], [ty], [tz],
+            s=float(marker_size), color=marker_color, marker=marker,
+            edgecolors="white", linewidths=1.1, depthshade=False, zorder=20,
+        )
+
+    eff_ha = ("left" if ax_u < 0.35 else ("right" if ax_u > 0.65 else "center")) if ha == "auto" else ha
+    eff_va = ("top" if ax_v > 0.72 else ("bottom" if ax_v < 0.28 else "center")) if va == "auto" else va
+
+    ann = _Live3DAnnotation(
+        sanitize_label(text),
+        xyz=(tx, ty, tz),
+        xycoords="data",
+        xytext=(ax_u, ax_v),
+        textcoords="axes fraction",
+        ha=eff_ha,
+        va=eff_va,
+        fontsize=float(fontsize),
+        color=color,
+        bbox=dict(
+            boxstyle="round,pad=0.32",
+            facecolor=box_fc,
+            edgecolor=box_ec,
+            linewidth=0.85,
+            alpha=0.96,
+        ),
+        arrowprops=dict(
+            arrowstyle="-|>,head_length=0.45,head_width=0.22",
+            color=box_ec,
+            linewidth=float(arrow_lw),
+            shrinkA=2.0,
+            shrinkB=4.5,
+            connectionstyle=f"arc3,rad={float(rad)}",
+        ),
+        zorder=25,
+    )
+    ann.set_clip_on(False)
+    ax._add_text(ann)
+    ann.sync_projection()
+    _ensure_3d_draw_hook(ax.figure)
+    return ann
+
+
+def add_3d_zoom_inset(
+    fig,
+    ax3d,
+    target_xyz: Tuple[float, float, float],
+    inset_rect: Sequence[float],
+    connector_corners: object = "auto",
+    line_color: str = "#475569",
+    line_style: str = "--",
+    line_width: float = 0.95,
+    frame_edgecolor: str = "#334155",
+    frame_linewidth: float = 0.95,
+    highlight_point: bool = True,
+    marker_color: str = "#C0392B",
+    marker_size: float = 52.0,
+    title: str = "",
+    title_fontsize: float = 8.0,
+):
+    """Create a framed 2D local-detail zoom inset connected to an exact 3D point via live dashed leaders."""
+    tx, ty, tz = float(target_xyz[0]), float(target_xyz[1]), float(target_xyz[2])
+    if highlight_point:
+        ax3d.scatter(
+            [tx], [ty], [tz],
+            s=float(marker_size) * 2.1, facecolors="none", edgecolors=marker_color,
+            linewidths=1.25, depthshade=False, zorder=19,
+        )
+        ax3d.scatter(
+            [tx], [ty], [tz],
+            s=float(marker_size) * 0.72, color=marker_color, edgecolors="white",
+            linewidths=0.9, depthshade=False, zorder=20,
+        )
+
+    inset_ax = fig.add_axes(list(inset_rect), facecolor="white", zorder=15)
+    inset_ax._cumcm_3d_inset = True
+    inset_ax._cumcm_parent_3d = ax3d
+    for sp in inset_ax.spines.values():
+        sp.set_visible(True)
+        sp.set_edgecolor(frame_edgecolor)
+        sp.set_linewidth(float(frame_linewidth))
+    inset_ax.tick_params(labelsize=7.2, length=2.5, width=0.65, pad=2.0, colors=CUMCM_COLORS["dark"])
+    if title:
+        inset_ax.set_title(sanitize_label(title), fontsize=float(title_fontsize), pad=3.5, color=CUMCM_COLORS["dark"])
+
+    explicit_list: List[str] = ["", ""]
+    if isinstance(connector_corners, (tuple, list)) and len(connector_corners) >= 2:
+        explicit_list = [str(connector_corners[0]), str(connector_corners[1])]
+
+    for slot in (0, 1):
+        conn = _Live3DInsetConnector(
+            ax3d,
+            inset_ax,
+            target_xyz=(tx, ty, tz),
+            corner_slot=slot,
+            explicit_corner=explicit_list[slot],
+            color=line_color,
+            linestyle=line_style,
+            linewidth=float(line_width),
+            alpha=0.82,
+            transform=fig.transFigure,
+            clip_on=False,
+            zorder=14,
+        )
+        fig.add_artist(conn)
+        conn.sync_endpoints()
+
+    _ensure_3d_draw_hook(fig)
+    return inset_ax

@@ -1165,9 +1165,11 @@ class _OMMLParser:
             rows = [[[]]]
 
         # For aligned/split where every row starts with an empty leading cell before '&'
+        stripped_leading_amp = False
         if env in ("aligned", "alignedat", "split") and len(rows[0]) >= 2:
             if all(len(r) >= 2 and len(r[0]) == 0 for r in rows):
                 rows = [r[1:] for r in rows]
+                stripped_leading_amp = True
 
         max_cols = max(len(r) for r in rows)
         for r in rows:
@@ -1177,13 +1179,14 @@ class _OMMLParser:
         m_el = _m_el("m")
         mpr = _m_sub(m_el, "mPr")
         mcs = _m_sub(mpr, "mcs")
-        if env in ("aligned", "alignedat", "split") and max_cols == 2:
-            # Right-align LHS column, left-align RHS column (matching LaTeX aligned)
-            for jc in ("right", "left"):
-                mc = _m_sub(mcs, "mc")
-                mcpr = _m_sub(mc, "mcPr")
-                _m_sub(mcpr, "count", val="1")
-                _m_sub(mcpr, "mcJc", val=jc)
+        if env in ("aligned", "alignedat", "split") and not stripped_leading_amp and max_cols >= 2 and max_cols % 2 == 0:
+            # Right-align LHS column(s), left-align RHS column(s) (matching LaTeX aligned)
+            for _pair in range(max_cols // 2):
+                for jc in ("right", "left"):
+                    mc = _m_sub(mcs, "mc")
+                    mcpr = _m_sub(mc, "mcPr")
+                    _m_sub(mcpr, "count", val="1")
+                    _m_sub(mcpr, "mcJc", val=jc)
         else:
             jc = "left" if env in ("cases", "dcases", "rcases", "aligned", "alignedat", "split") else "center"
             mc = _m_sub(mcs, "mc")
@@ -1195,8 +1198,12 @@ class _OMMLParser:
             mr = _m_sub(m_el, "mr")
             for ci, cell_nodes in enumerate(r):
                 e_el = _m_sub(mr, "e")
-                # Add visual gap before condition column in cases
-                if env in ("cases", "dcases") and ci == 1 and cell_nodes:
+                # Add visual gap before condition / secondary columns in cases or left-aligned systems
+                if cell_nodes and (
+                    (env in ("cases", "dcases") and ci == 1)
+                    or (env in ("aligned", "alignedat", "split") and stripped_leading_amp and ci >= 1)
+                    or (env in ("aligned", "alignedat", "split") and not stripped_leading_amp and ci >= 2 and ci % 2 == 0)
+                ):
                     e_el.append(_make_omml_run("  ", nor=True, sty="p"))
                 if not cell_nodes:
                     # Zero-width space prevents Word OMML from rendering a dashed placeholder box
@@ -1221,6 +1228,7 @@ class _OMMLParser:
             dpr = _m_sub(d_el, "dPr")
             _m_sub(dpr, "begChr", val=beg)
             _m_sub(dpr, "endChr", val=end)
+            _m_sub(dpr, "grow", val="1")
             e_wrap = _m_sub(d_el, "e")
             e_wrap.append(m_el)
             return [d_el]
@@ -1332,6 +1340,7 @@ class _OMMLParser:
                 if sep_chr is not None:
                     _m_sub(dpr, "sepChr", val=sep_chr)
                 _m_sub(dpr, "endChr", val=end)
+                _m_sub(dpr, "grow", val="1")
                 for seg in segs:
                     e_el = _m_sub(d_el, "e")
                     if not seg:
@@ -4199,7 +4208,8 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                         step_items.append({"kind": "step", "label": "", "indent": lead_sp // 2, "raw": s_st.strip()})
 
             tbl = doc.add_table(rows=1 + len(step_items), cols=1)
-            _apply_three_line_table_style(tbl, header_rows=1, repeat_header=False)
+            compact_algo = len(step_items) <= 22
+            _apply_three_line_table_style(tbl, header_rows=1, repeat_header=True)
             _apply_fixed_table_column_widths(tbl, [16.0])
             cp0 = tbl.cell(0, 0).paragraphs[0]
             cp0.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -4216,6 +4226,8 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
                 cp.alignment = WD_ALIGN_PARAGRAPH.LEFT
                 cp.paragraph_format.space_before = Pt(1.5)
                 cp.paragraph_format.space_after = Pt(1.5)
+                if compact_algo and r_off < len(step_items):
+                    cp.paragraph_format.keep_with_next = True
                 if item.get("kind") == "decl":
                     if r_off < len(step_items):
                         cp.paragraph_format.keep_with_next = True
@@ -4283,10 +4295,18 @@ def generate_word_manuscript(manuscript: Dict[str, Any], out_docx: pathlib.Path)
             )
             penultimate_ri = len(rows_src) - 2
             last_ri = len(rows_src) - 1
+            data_row_cnt = len(rows_src) - header_rows
+            total_plain_chars = sum(len(str(c)) for r in rows_plain for c in r)
+            keep_compact_table = (
+                data_row_cnt <= 8
+                and total_plain_chars <= 1200
+                and not bool(blk.get("is_longtable"))
+            )
             for ri, row_vals in enumerate(rows_src):
                 is_hdr = ri < header_rows
                 keep_next_row = (
                     (is_hdr and has_data_rows)
+                    or (keep_compact_table and ri < last_ri)
                     or (has_summary_last and ri == penultimate_ri)
                     or (has_following_note and ri == last_ri)
                 )
@@ -4662,8 +4682,13 @@ def generate_ai_declaration_docx(
         col_ws = preset_widths.get(ncols, [round(16.0 / max(1, ncols), 2)] * ncols)
         _apply_fixed_table_column_widths(tbl, col_ws)
         has_sum_last = len(rows) >= 3 and _is_summary_table_row(rows[-1])
+        keep_compact_ai = len(rows) <= 8
         for ri, rv in enumerate(rows):
-            keep_next = (ri == 0 and len(rows) > 1) or (has_sum_last and ri == len(rows) - 2)
+            keep_next = (
+                (ri == 0 and len(rows) > 1)
+                or (keep_compact_ai and ri < len(rows) - 1)
+                or (has_sum_last and ri == len(rows) - 2)
+            )
             for ci, val in enumerate(rv):
                 cp = tbl.cell(ri, ci).paragraphs[0]
                 cp.alignment = WD_ALIGN_PARAGRAPH.CENTER if ri == 0 or ci == 0 else WD_ALIGN_PARAGRAPH.LEFT
@@ -5166,10 +5191,11 @@ def audit_word_docx(
         omath_count = len(omaths)
         omath_para_count = len(omath_paras)
         empty_mr_cells = [e for e in root_xml.xpath("//*[local-name()='mr']/*[local-name()='e']") if len(e) == 0]
-        empty_mr_cell_count = len(empty_mr_cells)
+        empty_d_cells = [e for e in root_xml.xpath("//*[local-name()='d']/*[local-name()='e']") if len(e) == 0]
+        empty_mr_cell_count = len(empty_mr_cells) + len(empty_d_cells)
         if empty_mr_cell_count > 0:
             errors.append(
-                f"WORD_EMPTY_OMML_CELL: found {empty_mr_cell_count} empty <m:mr>/<m:e> cell(s) rendering as dashed placeholder box"
+                f"WORD_EMPTY_OMML_CELL: found {empty_mr_cell_count} empty <m:mr>/<m:e> or <m:d>/<m:e> cell(s) rendering as dashed placeholder box"
             )
         tbl_header_count = len(root_xml.xpath("//*[local-name()='tblHeader']"))
         for oi, om in enumerate(omaths, start=1):

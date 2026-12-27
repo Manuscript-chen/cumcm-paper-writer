@@ -64,19 +64,19 @@ EMBEDDED_CUMCM_STYLE_PACK: Dict[str, Any] = {
     "label": "国赛 CUMCM",
     "shortLabel": "国赛",
     "language": "zh-en",
-    "description": "全国大学生数学建模竞赛国奖风格：真矢量华文宋体/中宋混排、低饱和学术色板与清晰结构层级。",
+    "description": "全国大学生数学建模竞赛国奖风格：消色差黑白逻辑流程图（ISO 起止/输入输出/处理/菱形判断）与极克制单墨蓝点色。",
     "preferredFonts": {
         "heading": "STZhongsong",
         "body": "STSong",
         "math": "Times New Roman",
     },
     "palette": {
-        "primary": "#1d4e89",
-        "secondary": "#2a8c82",
-        "accent": "#d95f02",
-        "neutral": "#3a3636",
+        "primary": "#1f2937",
+        "secondary": "#4b5563",
+        "accent": "#1e3a5f",
+        "neutral": "#111827",
         "bgTint": "#f8fafc",
-        "ratio": "72% 纯白与浅灰底面，20% 主辅工程色，8% 关键极值高亮",
+        "ratio": "85% 纯白与极浅灰底面，12% 深炭黑灰线框与逻辑箭头，至多 3% 克制深墨蓝点色",
     },
     "preferredAspect": "1.35:1 ~ 1.75:1",
     "densityLimit": {
@@ -91,12 +91,13 @@ EMBEDDED_CUMCM_STYLE_PACK: Dict[str, Any] = {
         "Applied Energy",
     ],
     "rules": [
-        "中文正文优先使用真矢量 STSong/STZhongsong（主墨 #3A3636），数学符号采用 Times New Roman 斜体；正文已有图题时省略图内顶栏总标题。",
-        "多模块示意图优先采用分区底面、留白对齐或细分隔线表达层级，同一张图带完整描边的容器至多一层。",
-        "通过线型、明度与标注双编码确保黑白灰度打印清晰可辨。",
+        "流程图默认采用极简黑白消色差学术风（白或极浅灰底、深炭黑线框，至多 1 支克制深墨蓝 #1E3A5F 点色），突出算法逻辑而非色彩装饰。",
+        "规范区分 ISO 流程图图元：圆角起止框（terminal）、平行四边形输入输出框（io）、矩形处理框（process）、菱形判断框（diamond，独立顶点分出是/否支路）与圆柱参数库（database）。",
+        "中文正文优先使用真矢量 STSong/STZhongsong，数学符号采用 Times New Roman 斜体；正文已有图题时省略图内顶栏总标题。",
+        "通过形状、实虚线型与白底防撞箭标确保黑白打印零歧义。",
     ],
     "pitfalls": [
-        "避免厚重网页卡片边框嵌套与高饱和霓虹配色。",
+        "避免五颜六色彩虹卡片、厚重渐变阴影与菱形同顶点双出边。",
         "宏观流程与局部机理比例悬殊时采用主副面板分离呈现。",
     ],
 }
@@ -417,19 +418,30 @@ def _build_wireframe_svg(cand: Dict[str, Any], fig_title: str, stages: Sequence[
         box_w = (w - 56 - gap * (n - 1)) / n
         for idx, lab in enumerate(labels):
             bx = 28 + idx * (box_w + gap)
-            tone_col = primary if idx in (0, 1) else (secondary if idx == 2 else accent)
-            parts.append(f'<rect x="{bx:.1f}" y="86" width="{box_w:.1f}" height="{h - 146}" rx="4" fill="{bg_tint}" stroke="none"/>')
-            parts.append(f'<rect x="{bx:.1f}" y="86" width="4" height="{h - 146}" fill="{tone_col}"/>')
+            tone_col = accent if idx == 1 else primary
+            parts.append(f'<rect x="{bx:.1f}" y="86" width="{box_w:.1f}" height="{h - 146}" rx="4" fill="{bg_tint}" stroke="#E2E8F0" stroke-width="0.9"/>')
             parts.append(
                 f'<text x="{bx + 14:.1f}" y="114" font-family="Microsoft YaHei, SimHei, sans-serif" '
                 f'font-size="14" font-weight="bold" fill="{tone_col}">{escape(lab[:14])}</text>'
             )
-            parts.append(f'<rect x="{bx + 14:.1f}" y="138" width="{box_w - 28:.1f}" height="68" rx="4" fill="#FFFFFF" stroke="{tone_col}" stroke-width="1.2"/>')
-            parts.append(f'<rect x="{bx + 14:.1f}" y="224" width="{box_w - 28:.1f}" height="68" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.0"/>')
+            if idx == 0:
+                # ISO terminal + I/O silhouette hint
+                parts.append(f'<rect x="{bx + 18:.1f}" y="138" width="{box_w - 36:.1f}" height="44" rx="22" fill="#FFFFFF" stroke="{primary}" stroke-width="1.3"/>')
+                sk = 12.0
+                parts.append(f'<polygon points="{bx + 14 + sk:.1f},214 {bx + box_w - 14:.1f},214 {bx + box_w - 14 - sk:.1f},274 {bx + 14:.1f},274" fill="#FFFFFF" stroke="{primary}" stroke-width="1.2"/>')
+            elif idx == n - 1:
+                # ISO decision diamond + terminal end hint
+                dcx, dcy = bx + box_w / 2.0, 178.0
+                dw, dh = (box_w - 28.0) / 2.0, 34.0
+                parts.append(f'<polygon points="{dcx:.1f},{dcy - dh:.1f} {dcx + dw:.1f},{dcy:.1f} {dcx:.1f},{dcy + dh:.1f} {dcx - dw:.1f},{dcy:.1f}" fill="#FFFFFF" stroke="{primary}" stroke-width="1.3"/>')
+                parts.append(f'<rect x="{bx + 18:.1f}" y="236" width="{box_w - 36:.1f}" height="44" rx="22" fill="#F1F5F9" stroke="{accent}" stroke-width="1.3"/>')
+            else:
+                parts.append(f'<rect x="{bx + 14:.1f}" y="138" width="{box_w - 28:.1f}" height="64" rx="2" fill="#FFFFFF" stroke="{tone_col}" stroke-width="1.3"/>')
+                parts.append(f'<rect x="{bx + 14:.1f}" y="224" width="{box_w - 28:.1f}" height="64" rx="2" fill="#FFFFFF" stroke="{secondary}" stroke-width="1.1"/>')
             if idx + 1 < n:
                 ax1 = bx + box_w + 3
                 ax2 = bx + box_w + gap - 3
-                parts.append(f'<line x1="{ax1:.1f}" y1="210" x2="{ax2:.1f}" y2="210" stroke="{ink}" stroke-width="1.6"/>')
+                parts.append(f'<line x1="{ax1:.1f}" y1="210" x2="{ax2:.1f}" y2="210" stroke="{ink}" stroke-width="1.5"/>')
         parts.append(
             f'<polyline points="{w - 60:.1f},{h - 58} {w - 60:.1f},{h - 24} 60,{h - 24} 60,{h - 58}" '
             f'fill="none" stroke="{secondary}" stroke-width="1.3" stroke-dasharray="5,4"/>'
@@ -439,36 +451,44 @@ def _build_wireframe_svg(cand: Dict[str, Any], fig_title: str, stages: Sequence[
         p2_w = int((w - 108) * 0.34)
         p3_w = w - 108 - p1_w - p2_w
         x1, x2, x3 = 28, 28 + p1_w + 26, 28 + p1_w + 26 + p2_w + 26
-        parts.append(f'<rect x="{x1}" y="84" width="{p1_w}" height="{h - 120}" rx="4" fill="{bg_tint}" stroke="none"/>')
-        parts.append(f'<rect x="{x2}" y="84" width="{p2_w}" height="{h - 120}" rx="4" fill="#EDF4FA" stroke="{primary}" stroke-width="1.4"/>')
-        parts.append(f'<rect x="{x3}" y="84" width="{p3_w}" height="{h - 120}" rx="4" fill="{bg_tint}" stroke="none"/>')
-        zones = [(x1, p1_w, labels[0], primary), (x2, p2_w, labels[1], primary), (x3, p3_w, labels[-1], secondary)]
-        for zx, zw, zlab, zcol in zones:
+        parts.append(f'<rect x="{x1}" y="84" width="{p1_w}" height="{h - 120}" rx="4" fill="{bg_tint}" stroke="#E2E8F0" stroke-width="0.9"/>')
+        parts.append(f'<rect x="{x2}" y="84" width="{p2_w}" height="{h - 120}" rx="4" fill="#F4F7FA" stroke="{accent}" stroke-width="1.4"/>')
+        parts.append(f'<rect x="{x3}" y="84" width="{p3_w}" height="{h - 120}" rx="4" fill="{bg_tint}" stroke="#E2E8F0" stroke-width="0.9"/>')
+        zones = [(x1, p1_w, labels[0], primary), (x2, p2_w, labels[1], accent), (x3, p3_w, labels[-1], primary)]
+        for zi, (zx, zw, zlab, zcol) in enumerate(zones):
             parts.append(
                 f'<text x="{zx + zw / 2:.1f}" y="114" text-anchor="middle" font-family="Microsoft YaHei, SimHei, sans-serif" '
                 f'font-size="14.5" font-weight="bold" fill="{zcol}">{escape(zlab[:12])}</text>'
             )
-            parts.append(f'<rect x="{zx + 20:.1f}" y="146" width="{zw - 40:.1f}" height="82" rx="5" fill="#FFFFFF" stroke="{zcol}" stroke-width="1.2"/>')
-            parts.append(f'<rect x="{zx + 20:.1f}" y="254" width="{zw - 40:.1f}" height="82" rx="5" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.0"/>')
-        parts.append(f'<line x1="{x1 + p1_w}" y1="240" x2="{x2}" y2="240" stroke="{ink}" stroke-width="1.8"/>')
-        parts.append(f'<line x1="{x2 + p2_w}" y1="240" x2="{x3}" y2="240" stroke="{ink}" stroke-width="1.8"/>')
+            parts.append(f'<rect x="{zx + 20:.1f}" y="146" width="{zw - 40:.1f}" height="78" rx="2" fill="#FFFFFF" stroke="{zcol}" stroke-width="1.25"/>')
+            if zi == 2:
+                dcx, dcy = zx + zw / 2.0, 294.0
+                dw, dh = (zw - 48.0) / 2.0, 38.0
+                parts.append(f'<polygon points="{dcx:.1f},{dcy - dh:.1f} {dcx + dw:.1f},{dcy:.1f} {dcx:.1f},{dcy + dh:.1f} {dcx - dw:.1f},{dcy:.1f}" fill="#FFFFFF" stroke="{primary}" stroke-width="1.25"/>')
+            else:
+                parts.append(f'<rect x="{zx + 20:.1f}" y="254" width="{zw - 40:.1f}" height="78" rx="2" fill="#FFFFFF" stroke="{secondary}" stroke-width="1.1"/>')
+        parts.append(f'<line x1="{x1 + p1_w}" y1="240" x2="{x2}" y2="240" stroke="{ink}" stroke-width="1.6"/>')
+        parts.append(f'<line x1="{x2 + p2_w}" y1="240" x2="{x3}" y2="240" stroke="{ink}" stroke-width="1.6"/>')
     else:
         n = len(labels)
         row_h = (h - 120 - 16 * (n - 1)) / n
         for idx, lab in enumerate(labels):
             by = 82 + idx * (row_h + 16)
-            col = primary if idx < 2 else (secondary if idx == 2 else accent)
-            parts.append(f'<rect x="44" y="{by:.1f}" width="{w - 140}" height="{row_h:.1f}" rx="4" fill="{bg_tint}" stroke="none"/>')
-            parts.append(f'<rect x="44" y="{by:.1f}" width="{w - 140}" height="3.5" fill="{col}"/>')
+            col = accent if idx == 1 else primary
+            if idx == n - 1:
+                dcx, dcy = 44 + (w - 140) / 2.0, by + row_h / 2.0
+                parts.append(f'<polygon points="{dcx:.1f},{by:.1f} {44 + w - 180:.1f},{dcy:.1f} {dcx:.1f},{by + row_h:.1f} {84:.1f},{dcy:.1f}" fill="#FFFFFF" stroke="{col}" stroke-width="1.35"/>')
+            else:
+                parts.append(f'<rect x="44" y="{by:.1f}" width="{w - 140}" height="{row_h:.1f}" rx="{"22" if idx == 0 else "2"}" fill="{"#FFFFFF" if idx != 1 else "#F4F7FA"}" stroke="{col}" stroke-width="1.25"/>')
             parts.append(
-                f'<text x="64" y="{by + row_h / 2 + 5:.1f}" font-family="Microsoft YaHei, SimHei, sans-serif" '
+                f'<text x="{44 + (w - 140) / 2.0:.1f}" y="{by + row_h / 2 + 5:.1f}" text-anchor="middle" font-family="Microsoft YaHei, SimHei, sans-serif" '
                 f'font-size="14.5" font-weight="bold" fill="{col}">{escape(lab[:18])}</text>'
             )
             if idx + 1 < n:
                 parts.append(f'<line x1="{w / 2 - 20:.1f}" y1="{by + row_h:.1f}" x2="{w / 2 - 20:.1f}" y2="{by + row_h + 16:.1f}" stroke="{ink}" stroke-width="1.5"/>')
         parts.append(
             f'<polyline points="{w - 96},{h - 60} {w - 40},{h - 60} {w - 40},110 {w - 96},110" '
-            f'fill="none" stroke="{accent}" stroke-width="1.4" stroke-dasharray="5,4"/>'
+            f'fill="none" stroke="{secondary}" stroke-width="1.35" stroke-dasharray="5,4"/>'
         )
     parts.append("</svg>")
     return "\n".join(parts)
@@ -754,6 +774,39 @@ def _prepare_node_lines(title: str, subtitle: str, max_cjk: float = 9.0) -> Tupl
     return t, sub
 
 
+_ISO_SHAPE_ALIASES = {
+    "terminal": "terminal", "start": "terminal", "end": "terminal", "terminator": "terminal", "oval": "terminal",
+    "io": "io", "input": "io", "output": "io", "parallelogram": "io",
+    "diamond": "diamond", "decision": "diamond", "judge": "diamond", "condition": "diamond", "rhombus": "diamond",
+    "database": "database", "db": "database", "cylinder": "database",
+    "process": "process", "rect": "process", "box": "process",
+}
+
+
+def _normalize_shape(raw_shape: str, raw_title: str = "") -> str:
+    sh = str(raw_shape or "").strip().lower()
+    if sh in _ISO_SHAPE_ALIASES:
+        return _ISO_SHAPE_ALIASES[sh]
+    t = str(raw_title or "").strip()
+    if t in ("开始", "结束", "算法开始", "算法结束", "Start", "End"):
+        return "terminal"
+    if t.endswith("？") or t.endswith("?"):
+        return "diamond"
+    return "process"
+
+
+def _default_mono_tone(shape: str, focal: bool) -> str:
+    if shape == "terminal":
+        return "terminal"
+    if shape == "diamond":
+        return "decision"
+    if shape == "io":
+        return "io"
+    if shape == "database":
+        return "database"
+    return "accent" if focal else "white"
+
+
 def _normalize_nodes(fig: Dict[str, Any], max_cjk: float = 9.0) -> List[Dict[str, Any]]:
     raw = fig.get("nodes")
     if not raw:
@@ -762,28 +815,38 @@ def _normalize_nodes(fig: Dict[str, Any], max_cjk: float = 9.0) -> List[Dict[str
         raw = [part.strip() for part in re.split(r"[\n;；]|->|→", raw) if part.strip()]
     if not isinstance(raw, list) or not raw:
         raw = [
-            {"id": "n1", "title": "数据清洗与特征提取", "subtitle": "异常值与口径统一", "tone": "navy"},
-            {"id": "n2", "title": "多约束核心数学模型", "subtitle": "目标函数与边界条件", "tone": "navy", "focal": True},
-            {"id": "n3", "title": "数值算法迭代求解", "subtitle": "收敛准则与多组初值", "tone": "teal"},
-            {"id": "n4", "title": "误差与灵敏度检验", "subtitle": "扰动区间与稳健验证", "tone": "coral"},
+            {"id": "n1", "title": "数据输入与参数加载", "subtitle": "异常清洗与口径统一", "shape": "io", "tone": "io"},
+            {"id": "n2", "title": "多约束核心数学模型", "subtitle": "目标函数与边界条件", "shape": "process", "tone": "accent", "focal": True},
+            {"id": "n3", "title": "是否满足收敛精度？", "subtitle": "", "shape": "diamond", "tone": "decision"},
+            {"id": "n4", "title": "输出最优方案与检验", "subtitle": "误差与灵敏度核验", "shape": "terminal", "tone": "terminal"},
         ]
 
     nodes: List[Dict[str, Any]] = []
-    tones = ["navy", "navy", "teal", "coral", "ochre", "indigo"]
+    accent_used = False
     for idx, rn in enumerate(raw):
         if isinstance(rn, dict):
             nid = str(rn.get("id") or f"n{idx + 1}").strip()
             raw_title = str(rn.get("title") or rn.get("label") or rn.get("name") or f"模块 {idx + 1}").strip()
             raw_sub = str(rn.get("subtitle") or rn.get("desc") or "").strip()
             t_line, sub_line = _prepare_node_lines(raw_title, raw_sub, max_cjk=max_cjk)
+            shp = _normalize_shape(str(rn.get("shape") or rn.get("node_type") or rn.get("type") or ""), raw_title)
+            is_focal = bool(rn.get("focal", False))
+            if rn.get("tone"):
+                tone = str(rn.get("tone"))
+            else:
+                # Monochrome logic preset: at most 1 muted ink-blue accent node per diagram
+                use_accent = is_focal and not accent_used and shp == "process"
+                if use_accent:
+                    accent_used = True
+                tone = _default_mono_tone(shp, use_accent)
             nodes.append({
                 "id": nid,
                 "raw_title": _clean_svg_phrase(raw_title),
                 "title": t_line,
                 "subtitle": sub_line,
-                "tone": str(rn.get("tone") or tones[idx % len(tones)]),
-                "focal": bool(rn.get("focal", idx == 1)),
-                "shape": str(rn.get("shape") or "box"),
+                "tone": tone,
+                "focal": is_focal,
+                "shape": shp,
             })
         else:
             raw_str = str(rn).strip()
@@ -791,14 +854,18 @@ def _normalize_nodes(fig: Dict[str, Any], max_cjk: float = 9.0) -> List[Dict[str
                 continue
             nid = f"n{len(nodes) + 1}"
             t_line, sub_line = _prepare_node_lines(raw_str, "", max_cjk=max_cjk)
+            shp = _normalize_shape("", raw_str)
+            is_focal = len(nodes) == 1 and shp == "process" and not accent_used
+            if is_focal:
+                accent_used = True
             nodes.append({
                 "id": nid,
                 "raw_title": _clean_svg_phrase(raw_str),
                 "title": t_line,
                 "subtitle": sub_line,
-                "tone": tones[len(nodes) % len(tones)],
-                "focal": len(nodes) == 1,
-                "shape": "box",
+                "tone": _default_mono_tone(shp, is_focal),
+                "focal": is_focal,
+                "shape": shp,
             })
     return nodes
 
@@ -940,33 +1007,69 @@ def _build_logic_rows(fig: Dict[str, Any]) -> Tuple[List[str], List[Dict[str, st
     return pure_lines, mapping_rows
 
 
+def _place_plan_node(
+    diag: Any,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    nd: Dict[str, Any],
+    font_size: float = 16.5,
+) -> Any:
+    """Dispatch normalized plan node to ISO 5807 monochrome flowchart primitives."""
+    shp = nd.get("shape", "process")
+    nid = nd.get("id") or ""
+    title = nd.get("title") or ""
+    sub = nd.get("subtitle") or ""
+    tone = nd.get("tone") or _default_mono_tone(shp, bool(nd.get("focal")))
+    focal = bool(nd.get("focal", False))
+    if shp == "terminal":
+        return diag.add_terminal(nid, x, y, w, h, title, subtitle=sub, tone=tone, focal=focal, font_size=font_size)
+    if shp == "io":
+        return diag.add_io(nid, x, y, w, h, title, subtitle=sub, tone=tone, focal=focal, font_size=font_size)
+    if shp == "diamond":
+        return diag.add_diamond(nid, x, y, w, h, title, subtitle=sub, tone=tone, focal=focal, font_size=max(14.5, font_size - 1.0))
+    if shp == "database":
+        return diag.add_database(nid, x, y, w, h, title, subtitle=sub, tone=tone, focal=focal, font_size=max(14.5, font_size - 0.5))
+    return diag.add_process(nid, x, y, w, h, title, subtitle=sub, tone=tone, focal=focal, rx=2.5, font_size=font_size)
+
+
 def _connect_with_role(
     diag: Any,
     src: Any,
     dst: Any,
     src_side: str,
     dst_side: str,
-    tier: str = "primary",
+    tier: str = "logic",
     label: str = "",
     bidir: bool = False,
     label_dx: float = 0.0,
-    label_dy: float = -11.0,
+    label_dy: Optional[float] = -11.0,
     via: Optional[Sequence[Tuple[float, float]]] = None,
     font_size: float = 14.5,
     data_role: str = "",
 ) -> None:
-    """Connect two nodes via CUMCMDiagram and tag feedback/row-wrap SVG groups with data-role."""
+    """Connect two nodes via CUMCMDiagram with monochrome logic defaults & diamond-safe branch placement."""
+    eff_tier = "mono_feedback" if tier == "feedback" else ("logic" if tier in ("primary", "normal", "") else tier)
+    role = data_role or ("feedback" if eff_tier in ("feedback", "mono_feedback") else "")
+    if getattr(src, "shape", "") == "diamond" and label:
+        used = set(getattr(diag, "_out_ports", {}).get(src.id, []))
+        if src_side in used:
+            for alt in ("bottom", "right", "left", "top"):
+                if alt not in used:
+                    src_side = alt
+                    break
+        diag.connect(
+            src, dst, src_side, dst_side, tier=eff_tier, label=label, bidir=bidir,
+            label_dx=0.0, label_dy=0.0, via=via, font_size=font_size,
+            label_pos="exit", data_role=role,
+        )
+        return
     diag.connect(
-        src, dst, src_side, dst_side, tier=tier, label=label, bidir=bidir,
+        src, dst, src_side, dst_side, tier=eff_tier, label=label, bidir=bidir,
         label_dx=label_dx, label_dy=label_dy, via=via, font_size=font_size,
+        data_role=role,
     )
-    role = data_role or ("feedback" if tier == "feedback" else "")
-    if role and hasattr(diag, "_layers") and diag._layers.get("arrows"):
-        last = diag._layers["arrows"][-1]
-        if 'data-role="' not in last:
-            last = last.replace("<g ", f'<g data-role="{role}" ', 1)
-            last = last.replace("<polyline ", f'<polyline data-role="{role}" ', 1)
-            diag._layers["arrows"][-1] = last
 
 
 def _compute_topo_layers(
@@ -1111,7 +1214,7 @@ def _render_diagram_from_plan(
             diag.add_soft_plate(
                 max(10.0, start_x - 14.0), top_pad - 24.0,
                 min(w - 20.0, total_w + 28.0), content_h + 44.0,
-                title="", tone="slate", dashed=False, font_size=15.0,
+                title="", tone="mono", dashed=False, font_size=15.0,
             )
             for ci, col_nodes in enumerate(topo_cols):
                 bx = start_x + ci * (box_w + gap_x_try)
@@ -1119,10 +1222,7 @@ def _render_diagram_from_plan(
                 col_y0 = top_pad + (content_h - col_h) / 2.0
                 for ri, nd in enumerate(col_nodes):
                     by = col_y0 + ri * (box_h + gap_y)
-                    refs[nd["id"]] = diag.add_box(
-                        bx, by, box_w, box_h, nd["title"], nd["subtitle"],
-                        tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-                    )
+                    refs[nd["id"]] = _place_plan_node(diag, bx, by, box_w, box_h, nd, font_size=title_fs)
                     node_pos[nd["id"]] = (ci, ri)
 
             top_skip_idx = 0
@@ -1199,10 +1299,7 @@ def _render_diagram_from_plan(
             by = top_y + li * (box_h + gap_y)
             for ri, nd in enumerate(row_nodes):
                 bx = rx0 + ri * (bw + gap_x_row)
-                refs[nd["id"]] = diag.add_box(
-                    bx, by, bw, box_h, nd["title"], nd["subtitle"],
-                    tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-                )
+                refs[nd["id"]] = _place_plan_node(diag, bx, by, bw, box_h, nd, font_size=title_fs)
                 node_pos[nd["id"]] = (li, ri)
 
         # Route forward edges top -> bottom cleanly
@@ -1273,10 +1370,7 @@ def _render_diagram_from_plan(
         box_w = w - 210.0
         for idx, nd in enumerate(nodes):
             by = top_y + idx * (box_h + gap_y)
-            refs[nd["id"]] = diag.add_box(
-                margin_x, by, box_w, box_h, nd["title"], nd["subtitle"],
-                tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-            )
+            refs[nd["id"]] = _place_plan_node(diag, margin_x, by, box_w, box_h, nd, font_size=title_fs)
         wired: set[str] = set()
         for ed in fwd_edges:
             sid, did = ed["src"], ed["dst"]
@@ -1346,14 +1440,11 @@ def _render_diagram_from_plan(
                 diag.add_soft_plate(
                     start_x - 14.0, ry - 30.0, row_w + 28.0, box_h + 44.0,
                     title=row_titles[ri] if ri < len(row_titles) else f"阶段组 {ri + 1}",
-                    tone=r_nodes[0]["tone"], dashed=False, font_size=15.0,
+                    tone="mono", dashed=False, font_size=15.0,
                 )
             for ci, nd in enumerate(r_nodes):
                 bx = start_x + ci * (box_w + gap_x)
-                refs[nd["id"]] = diag.add_box(
-                    bx, ry, box_w, box_h, nd["title"], nd["subtitle"],
-                    tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-                )
+                refs[nd["id"]] = _place_plan_node(diag, bx, ry, box_w, box_h, nd, font_size=title_fs)
                 node_pos[nd["id"]] = (ri, ci)
 
         wired_mr: set[str] = set()
@@ -1453,26 +1544,20 @@ def _render_diagram_from_plan(
             bx = start_x + idx * (box_w + gap_x)
             diag.add_soft_plate(
                 bx - plate_pad, plate_y, box_w + 2 * plate_pad, plate_h,
-                title=f"阶段 {idx + 1}", tone=nd["tone"],
+                title=f"阶段 {idx + 1}", tone="mono",
                 dashed=(arch_key == "hub_and_dual_panel" and nd["focal"]),
                 font_size=15.0,
             )
-            refs[nd["id"]] = diag.add_box(
-                bx, box_y, box_w, box_h, nd["title"], nd["subtitle"],
-                tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-            )
+            refs[nd["id"]] = _place_plan_node(diag, bx, box_y, box_w, box_h, nd, font_size=title_fs)
     else:
         if retry_level == 0:
             diag.add_soft_plate(
                 max(10.0, start_x - 14.0), plate_y, min(w - 20.0, total_w + 28.0), plate_h,
-                title="核心建模与求解主干流程", tone="slate", dashed=False, font_size=15.0,
+                title="核心建模与求解主干流程", tone="mono", dashed=False, font_size=15.0,
             )
         for idx, nd in enumerate(nodes):
             bx = start_x + idx * (box_w + gap_x)
-            refs[nd["id"]] = diag.add_box(
-                bx, box_y, box_w, box_h, nd["title"], nd["subtitle"],
-                tone=nd["tone"], focal=nd["focal"], font_size=title_fs,
-            )
+            refs[nd["id"]] = _place_plan_node(diag, bx, box_y, box_w, box_h, nd, font_size=title_fs)
 
     wired_nodes: set[str] = set()
     for ed in fwd_edges:

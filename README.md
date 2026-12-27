@@ -10,11 +10,11 @@
 2. **求解期端到端一致性核验引擎（防“正文、代码、表格各写一套”）**：
    - [verify_modeling_integrity.py](./scripts/verify_modeling_integrity.py) 内置六大程序化探针，在求解与成稿阶段自动拦截：① 子问题脚本绕过核心算法模块改用硬编码坐标窗；② 连续超参数暗绑第二鲁棒机制导致消融混杂；③ 跨阶段点估计变动但耦合不确定度照抄上游或违背分量下界；④ 明细三线表实际分类频数与正文或汇总表宣称计数冲突；⑤ 正文高确信度全量实体计数未入账编造；⑥ 求解自检清单（`integrity_manifest.json`）标称同口径或有限差分失败；
    - 强制提交用源码目录 `04_code/` 零外部技能依赖、零本机私有路径，可在清空环境变量的干净环境中一键独立复现。
-3. **双轨配图与人机协同双模式（纯自动与人工介入无缝切换）**：
-   - 轨道 A 数据图由 [cumcm_plot_kit.py](./scripts/cumcm_plot_kit.py) 提供学术配色、600 DPI 彩灰双稿、非转曲矢量 SVG、原生可编辑图表 PPTX，并内置碰撞、曲线穿字、等高线重复标签、邻柱侵入、深底文字 WCAG 对比度与原始双连字符检测；
-   - 轨道 B 思路与机理架构图由 [scifigure_bridge.py](./scripts/scifigure_bridge.py)、[cumcm_diagram_kit.py](./scripts/cumcm_diagram_kit.py) 与 [render_cumcm_figure.py](./scripts/render_cumcm_figure.py) 驱动，支持纯只读对接本机 SciFigureStudio 与离线内置矢量库自动回退，并支持 `auto`（无人值守出图）与 `human`（画前生成三份确认文档并暂停待用户选定方案）双模式，硬性检查最小印刷字号不低于 7 pt、零连线穿字、双向流语义与物理因果拓扑。
+3. **双轨配图、黑白流程、出版级 3D 与双模式协同**：
+   - 轨道 A 数据图由 [cumcm_plot_kit.py](./scripts/cumcm_plot_kit.py) 提供学术配色、600 DPI 彩灰双稿、非转曲矢量 SVG、原生可编辑图表 PPTX，并支持**出版级 3D 科研绘图**（白或微灰背板网格与优选视角 `setup_cumcm_3d_ax`、光照着色曲面叠底面等高线投影 `plot_3d_surface_with_contours`、3D 曲线垂直落线与底面阴影 `plot_3d_curve_with_droplines`、3D 投影引线白底防撞标注 `annotate_3d_detail` 及角落局部放大插图 `add_3d_zoom_inset`），内置 `check_mpl_collisions` 拦截碰撞、曲线穿字、等高线重复标签、邻柱侵入、深底文字 WCAG 对比度与原始双连字符；
+   - 轨道 B 思路与算法流程图由 [scifigure_bridge.py](./scripts/scifigure_bridge.py)、[cumcm_diagram_kit.py](./scripts/cumcm_diagram_kit.py) 与 [render_cumcm_figure.py](./scripts/render_cumcm_figure.py) 驱动，**默认采用极简黑白或消色差学术风格**（深炭黑线框、纯白或极浅灰底，全图至多允许 1 支低饱和点色标示关键终点），规范支持**圆角起止框、矩形步骤框、带“是”与“否”出口的菱形判断框、平行四边形输入输出框与圆柱参数框**；只读对接本机 SciFigureStudio 与离线内置矢量库自动回退，支持 `auto` 与 `human` 双模式，硬性检查印刷字号不低于 7 pt、零连线穿字与物理因果拓扑。
 4. **国赛固定模板双通道成稿（主交付 PDF 与可编辑原生 OMML Word）**：
-   - [templates/cumcm.cls](./templates/cumcm.cls) 与 [templates/cumcm_template.tex](./templates/cumcm_template.tex) 严格遵循国赛规范：无目录、无独立结论章、一页独立高密度摘要、必含 AI 工具使用声明、图题在下表题在上、标准三线表与内核级文献引用升序压缩；
+   - [templates/cumcm.cls](./templates/cumcm.cls) 与 [templates/cumcm_template.tex](./templates/cumcm_template.tex) 严格遵循国赛规范：无目录、无独立结论章、一页独立高密度摘要、纯正文目标 25 至 30 页（总页数通常 28 至 35 页）、单列纵向三线符号表（超页用 `longtable`）、联立方程左大括号框合、相邻图表间不少于 80 字定量机理解读、必含 AI 工具使用声明、图题在下表题在上、标准三线表与内核级文献引用升序压缩；
    - [cumcm_build_paper.py](./scripts/cumcm_build_paper.py) 支持 `build-latex`、`build-word` 与 `build-all`：纯 Python 与 `lxml` 生成原生可编辑 Word 公式（`<m:oMath>` 与 `<m:oMathPara>`）、跨页自动重复表头三线表（`<w:tblHeader/>` 与 `<w:keepNext/>`）、内容感知自适应列宽、上标升序压缩引文与独立 `ai_declaration.docx`，并经 `audit_word_docx` 自动拦截空公式单元、算法空分支与原始代码残留。
 5. **阶段 6.5 独立对抗红队复核与全套确定性审计**：
    - 为消除同上下文确认偏误，阶段 6.5 强制启动全新上下文的只读独立对抗审稿子代理，按八项穿透清单对原题、代码、PDF 全页与 Word 实景渲染做独立核查，检出高危项必须回退源头修复并增量复核确认清零；
@@ -35,7 +35,7 @@ cumcm-paper-writer/
 │   ├── figure-craft-and-delivery.md        # 制图工艺与原生可编辑交付细则
 │   ├── global-table-rules.md               # 三线表六要点与数值溯源规则
 │   ├── global-review-gates.md              # 交稿前综合核验与阶段 6.5 独立对抗复核流程
-│   ├── sample-registry.md                  # 观察样本、回归样本与隔离盲测样本登记清单
+│   ├── sample-registry.md                  # 观察样本、回归样本与隔离独立测试样本登记清单
 │   └── validation-record.md                # 通用底线核对、脚本例外审查与历轮实测记录
 ├── scripts/
 │   ├── cumcm_pipeline_init.py              # 工程初始化、阶段验签与三线表自动导出工具

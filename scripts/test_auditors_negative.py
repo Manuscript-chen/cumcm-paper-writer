@@ -905,7 +905,8 @@ def run_paper_auditor_tests(tmp_root, results):
     rc, out = _run_audit(tp_en, ["--pdf", pdf_en])
     results.append(("audit_cumcm_paper FP3: ENG_REFS_NO_SPARSE_FP", "PDF_SPARSE_PAGE" not in out, f"rc={rc}"))
 
-    # 33h. FP Fix #4: 6-col dual symbol table + v_{b,\mathrm{in}} + \mathcal{A}_t + \{A,B,C\} -> ZERO SYM_MISSING / SYM_UNUSED
+    # 33h. FP Fix #4: compound symbols v_{b,\mathrm{in}} + \mathcal{A}_t + \{A,B,C\} -> ZERO SYM_MISSING / SYM_UNUSED;
+    #      legacy 6-col dual symbol table still parses both symbol columns (no SYM_MISSING/SYM_UNUSED) while being blocked by NOTATION_DUAL_COL_CRAMPED
     cdir_s6, tp_s6 = _setup_clean_case(
         tmp_root,
         "audit_FP4_SYM_6COL_AND_COMPOUND",
@@ -924,7 +925,32 @@ def run_paper_auditor_tests(tmp_root, results):
     )
     _write(tp_s6, s6_txt)
     rc, out = _run_audit(tp_s6)
-    results.append(("audit_cumcm_paper FP4: SYM_6COL_COMPOUND_POSITIVE", rc == 0 and "SYM_MISSING" not in out and "SYM_UNUSED" not in out, f"rc={rc}"))
+    results.append((
+        "audit_cumcm_paper FP4: SYM_6COL_COMPOUND_POSITIVE",
+        rc != 0 and "NOTATION_DUAL_COL_CRAMPED" in out and "SYM_MISSING" not in out and "SYM_UNUSED" not in out,
+        f"rc={rc}",
+    ))
+    _, tp_s3 = _setup_clean_case(
+        tmp_root,
+        "audit_FP4_SYM_3COL_COMPOUND_SAFE",
+        sym_rows=(
+            "$T_i$ & 第 $i$ 节点温度 & $^\\circ\\mathrm{C}$ \\\\\n"
+            "$\\eta$ & 系统热效率 & — \\\\\n"
+            "$v_{b,\\mathrm{in}}$ & 入射速度 & m/s \\\\\n"
+            "$\\mathcal{A}_t$ & 活跃集合 & — \\\\\n"
+        ),
+        extra_body=(
+            "入射速度满足 $\\bm{v}_{b,\\mathrm{in}} + v_{b,\\mathrm{in}} + v_{b,\\mathrm{in}} + v_{b,\\mathrm{in}} + v_{b,\\mathrm{in}} + v_{b,\\mathrm{in}} = 0$，"
+            "集合满足 $\\mathcal{A}_t \\cup \\mathcal{A}_t \\cup \\mathcal{A}_t \\cup \\mathcal{A}_t \\cup \\mathcal{A}_t$，"
+            "原料类别属于 $\\{A, B, C\\}$、$\\{A,B,C\\}$、$\\{A, B, C\\}$、$\\{A, B, C\\}$、$\\{A, B, C\\}$、$\\{A, B, C\\}$、$\\{A, B, C\\}$。\n"
+        ),
+    )
+    rc, out = _run_audit(tp_s3)
+    results.append((
+        "audit_cumcm_paper FP4: SYM_3COL_COMPOUND_SAFE",
+        rc == 0 and "NOTATION_DUAL_COL_CRAMPED" not in out and "SYM_MISSING" not in out and "SYM_UNUSED" not in out,
+        f"rc={rc}",
+    ))
 
     # 33i. FP Fix #5: Regression table significance stars ** / *** -> ZERO MD_RESIDUAL
     tab_reg = (
@@ -1393,6 +1419,189 @@ def run_paper_auditor_tests(tmp_root, results):
     rc, out = _run_audit(tp_aid_ok)
     results.append(("audit_cumcm_paper: SKILL_JARGON_AI_DOCX_CLEAN_SAFE", rc == 0 and "SKILL_JARGON_LEAK" not in out, f"rc={rc}"))
 
+    # 37. Iter9 deterministic audit gates: NOTATION_DUAL_COL_CRAMPED, EQ_COMMA_PACKED,
+    #     FLOAT_CLUSTER_THIN_PROSE, and PDF body_pages / BODY_PAGES_SHORT / 42-page ceiling
+    # 37a. NOTATION_DUAL_COL_CRAMPED (4-col tabularx with nested braces, 6-col by caption, and single-col longtable/2-col safe)
+    _, tp_nd4 = _setup_clean_case(tmp_root, "audit_NOTATION_DUAL_4COL")
+    nd4_txt = open(tp_nd4, encoding="utf-8").read().replace(
+        "\\begin{tabular}{lcl}\n\\toprule\n符号 & 含义 & 单位 \\\\\n\\midrule\n"
+        "$T_i$ & 第 $i$ 节点温度 & $^\\circ\\mathrm{C}$ \\\\\n$\\eta$ & 系统热效率 & — \\\\\n\\bottomrule\n\\end{tabular}",
+        "\\begin{tabularx}{\\textwidth}{>{\\centering\\arraybackslash}p{2cm} X >{\\centering\\arraybackslash}p{2cm} X}\n"
+        "\\toprule\n\\textbf{符号} & 含义 & \\textbf{符号} & 含义 \\\\\n\\midrule\n"
+        "$T_i$ & 第 $i$ 节点温度 & $\\eta$ & 系统热效率 \\\\\n\\bottomrule\n\\end{tabularx}",
+    )
+    _write(tp_nd4, nd4_txt)
+    rc, out = _run_audit(tp_nd4)
+    results.append(("audit_cumcm_paper: NOTATION_DUAL_COL_CRAMPED_4COL", rc != 0 and "NOTATION_DUAL_COL_CRAMPED" in out, f"rc={rc}"))
+
+    _, tp_nd6 = _setup_clean_case(
+        tmp_root,
+        "audit_NOTATION_DUAL_6COL_CAP",
+        extra_body=(
+            "补充汇总见表\\ref{tab:sym_extra}。\n"
+            "\\begin{table}[htbp]\n\\centering\n\\caption{主要符号说明汇总}\n\\label{tab:sym_extra}\n"
+            "\\begin{tabular}{lcllcl}\n\\toprule\n符号 & 含义 & 单位 & 符号 & 含义 & 单位 \\\\\n\\midrule\n"
+            "$T_i$ & 节点温度 & $^\\circ\\mathrm{C}$ & $\\eta$ & 系统效率 & — \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n"
+        ),
+    )
+    rc, out = _run_audit(tp_nd6)
+    results.append(("audit_cumcm_paper: NOTATION_DUAL_COL_CRAMPED_6COL_CAP", rc != 0 and "NOTATION_DUAL_COL_CRAMPED" in out, f"rc={rc}"))
+
+    _, tp_nd_ok = _setup_clean_case(tmp_root, "audit_NOTATION_SINGLE_3COL_LT_SAFE")
+    nd_ok_txt = open(tp_nd_ok, encoding="utf-8").read().replace(
+        "\\begin{tabular}{lcl}\n\\toprule\n符号 & 含义 & 单位 \\\\\n\\midrule\n"
+        "$T_i$ & 第 $i$ 节点温度 & $^\\circ\\mathrm{C}$ \\\\\n$\\eta$ & 系统热效率 & — \\\\\n\\bottomrule\n\\end{tabular}",
+        "\\begin{longtable}{c p{6cm} c}\n\\caption{主要符号说明}\\label{tab:sym_lt} \\\\\n"
+        "\\toprule\n符号 & 符号含义说明 & 单位 \\\\\n\\midrule\n\\endfirsthead\n"
+        "\\toprule\n符号 & 符号含义说明 & 单位 \\\\\n\\midrule\n\\endhead\n"
+        "$T_i$ & 第 $i$ 节点温度 & $^\\circ\\mathrm{C}$ \\\\\n$\\eta$ & 系统热效率 & — \\\\\n"
+        "\\bottomrule\n\\end{longtable}\n详见表\\ref{tab:sym_lt}。\n",
+    )
+    _write(tp_nd_ok, nd_ok_txt)
+    rc, out = _run_audit(tp_nd_ok)
+    results.append(("audit_cumcm_paper: NOTATION_SINGLE_3COL_LONGTABLE_SAFE", rc == 0 and "NOTATION_DUAL_COL_CRAMPED" not in out, f"rc={rc}"))
+
+    # 37b. EQ_COMMA_PACKED (negative: comma-packed display eqs; positive: left-braced / cases / index enums / constants)
+    _, tp_eqp_bad = _setup_clean_case(
+        tmp_root,
+        "audit_EQ_COMMA_PACKED_BAD",
+        extra_body=(
+            "由式\\eqref{eq:packed_ode}给出耦合方程：\n"
+            "\\begin{equation}\n"
+            "\\frac{\\mathrm{d}T_i}{\\mathrm{d}t} = -\\eta T_i + 1.0, \\quad T_i(0) = 20.0 + 0.5 \\eta \\label{eq:packed_ode}\n"
+            "\\end{equation}\n"
+            "\\[\n"
+            "T_1 + T_2 = 100, \\quad 2T_1 - T_2 \\le 40\n"
+            "\\]\n"
+        ),
+    )
+    rc, out = _run_audit(tp_eqp_bad)
+    results.append(("audit_cumcm_paper WARN: EQ_COMMA_PACKED_CAUGHT", rc == 0 and "EQ_COMMA_PACKED" in out, f"rc={rc}"))
+
+    _, tp_eqp_ok = _setup_clean_case(
+        tmp_root,
+        "audit_EQ_COMMA_PACKED_SAFE",
+        extra_body=(
+            "耦合系统见式\\eqref{eq:braced_ok}与式\\eqref{eq:cases_ok}，下标与参数见式\\eqref{eq:enum_ok}：\n"
+            "\\begin{equation}\n"
+            "\\left\\{\n\\begin{aligned}\n"
+            "\\frac{\\mathrm{d}T_i}{\\mathrm{d}t} &= -\\eta T_i + 1.0, \\\\\n"
+            "T_i(0) &= 20.0 + 0.5\\eta,\n"
+            "\\end{aligned}\n\\right. \\label{eq:braced_ok}\n"
+            "\\end{equation}\n"
+            "\\begin{equation}\n"
+            "T_i = \\begin{cases}\n\\eta T_{i-1} + 1.2, & i \\ge 1, \\\\\n20.0, & i = 0.\n\\end{cases} \\label{eq:cases_ok}\n"
+            "\\end{equation}\n"
+            "\\begin{equation}\n"
+            "i = 1, 2, \\dots, n, \\quad k = 1, 2, 3, \\quad T_1 = 10, \\; T_2 = 20 \\label{eq:enum_ok}\n"
+            "\\end{equation}\n"
+        ),
+    )
+    rc, out = _run_audit(tp_eqp_ok)
+    results.append(("audit_cumcm_paper: EQ_COMMA_PACKED_BRACED_AND_ENUM_SAFE", rc == 0 and "EQ_COMMA_PACKED" not in out, f"rc={rc}"))
+
+    # 37c. FLOAT_CLUSTER_THIN_PROSE (negative: 15-79 CJK chars; positive: >=80 CJK chars & single float)
+    thin_tab = (
+        "\\begin{table}[htbp]\n\\centering\n\\caption{基准参数设置汇总}\n\\label{tab:base}\n"
+        "\\begin{tabular}{lrr}\n\\toprule\n参数 & 数值 & 误差 \\\\\n\\midrule\n"
+        "基准组 & 12.50 & 0.12 \\\\\n对照组 & 14.30 & 0.15 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n\n"
+        "上述表格汇总了基准与对照两组的静态误差数值，图\\ref{fig:trend}进一步展示了对应温度曲线。\n\n"
+    )
+    _, tp_thin = _setup_clean_case(tmp_root, "audit_FLOAT_CLUSTER_THIN_PROSE", tab_block=thin_tab)
+    rc, out = _run_audit(tp_thin)
+    thin_ok = (
+        rc == 0
+        and "FLOAT_CLUSTER_THIN_PROSE" in out
+        and "tab:base->fig:trend" in out
+        and "ADJACENT_FLOATS_NO_TEXT" not in out
+    )
+    results.append(("audit_cumcm_paper WARN: FLOAT_CLUSTER_THIN_PROSE", thin_ok, f"rc={rc}"))
+
+    rich_tab = (
+        "\\begin{table}[htbp]\n\\centering\n\\caption{基准参数设置汇总}\n\\label{tab:base}\n"
+        "\\begin{tabular}{lrr}\n\\toprule\n参数 & 数值 & 误差 \\\\\n\\midrule\n"
+        "基准组 & 12.50 & 0.12 \\\\\n对照组 & 14.30 & 0.15 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n\n"
+        "由表\\ref{tab:base}的定量对比可知，对照组稳态指标较基准组提升百分之十四点四，但对应计算残差同步扩大零点零三，"
+        "说明在边界散热系数变化条件下系统存在明显的精度与响应权衡。为进一步刻画动态瞬态过程中的温度梯度演化特征并检验迭代收敛边界，"
+        "下文结合时间步长加密结果绘制温度响应轨迹如图\\ref{fig:trend}所示。\n\n"
+    )
+    _, tp_rich = _setup_clean_case(tmp_root, "audit_FLOAT_CLUSTER_RICH_PROSE_SAFE", tab_block=rich_tab)
+    rc, out = _run_audit(tp_rich)
+    rich_ok = rc == 0 and "FLOAT_CLUSTER_THIN_PROSE" not in out and "ADJACENT_FLOATS_NO_TEXT" not in out
+    results.append(("audit_cumcm_paper: FLOAT_CLUSTER_ADEQUATE_PROSE_SAFE", rich_ok, f"rc={rc}"))
+
+    # 37d. PDF body_pages exact measurement, BODY_PAGES_SHORT (>=10 pages only), and 42-page ceiling
+    def _make_paged_pdf(pdf_out_p, total_pages, ref_pg=None, ref_y=80, app_pg=None):
+        doc_bp = pymupdf.open()
+        for pno in range(1, total_pages + 1):
+            pg = doc_bp.new_page()
+            if pno == 1:
+                pg.insert_text((72, 72), "摘  要", fontname="china-s", fontsize=14)
+                for li in range(28):
+                    pg.insert_text((72, 102 + li * 20), "本文针对核心优化模型展开系统定量求解与灵敏度验证分析。", fontname="china-s", fontsize=11)
+                pg.insert_text((72, 680), "关键词：数学建模  数值优化  敏感度检验", fontname="china-s", fontsize=11)
+            elif ref_pg is not None and pno == ref_pg:
+                if ref_y > 300:
+                    for yy in range(80, int(ref_y) - 30, 22):
+                        pg.insert_text((72, yy), "正文末段分析与参数稳健性讨论内容展示。", fontname="china-s", fontsize=10)
+                pg.insert_text((72, ref_y), "参考文献", fontname="china-s", fontsize=14)
+                for ri in range(1, 14):
+                    if ref_y + 24 * ri < 740:
+                        pg.insert_text((72, ref_y + 24 * ri), f"[{ri}] 陶文铨. 数值传热学[M]. 西安: 西安交通大学出版社, 2001.", fontname="china-s", fontsize=10)
+            elif app_pg is not None and pno >= app_pg:
+                if pno == app_pg:
+                    pg.insert_text((72, 80), "附录 核心求解程序清单", fontname="china-s", fontsize=14)
+                for yy in range(110, 720, 22):
+                    pg.insert_text((72, yy), "def solve_step(x): return x * 0.95 + 1.2", fontsize=10)
+            else:
+                for yy in range(80, 720, 22):
+                    pg.insert_text((72, yy), f"第{pno}页正文推导与定量结果分析段落内容填充。", fontname="china-s", fontsize=10)
+        doc_bp.save(pdf_out_p)
+        doc_bp.close()
+
+    cdir_bp1, tp_bp1 = _setup_clean_case(tmp_root, "audit_PDF_BODY_PAGES_SHORT")
+    pdf_bp1 = os.path.join(cdir_bp1, "short_15p.pdf")
+    _make_paged_pdf(pdf_bp1, total_pages=15, ref_pg=12, ref_y=80, app_pg=13)
+    rc, out = _run_audit(tp_bp1, ["--pdf", pdf_bp1])
+    results.append((
+        "audit_cumcm_paper PDF WARN: BODY_PAGES_SHORT",
+        rc == 0 and "body_pages=10" in out and "BODY_PAGES_SHORT" in out,
+        f"rc={rc}, bp10={'body_pages=10' in out}, warn={'BODY_PAGES_SHORT' in out}",
+    ))
+
+    cdir_bp2, tp_bp2 = _setup_clean_case(tmp_root, "audit_PDF_BODY_PAGES_MID_REF_SAFE")
+    pdf_bp2 = os.path.join(cdir_bp2, "ok_30p_midref.pdf")
+    _make_paged_pdf(pdf_bp2, total_pages=30, ref_pg=26, ref_y=420, app_pg=27)
+    rc, out = _run_audit(tp_bp2, ["--pdf", pdf_bp2])
+    results.append((
+        "audit_cumcm_paper PDF: BODY_PAGES_25_MIDREF_SAFE",
+        rc == 0 and "body_pages=25" in out and "BODY_PAGES_SHORT" not in out and "PDF_PAGE_OVER" not in out,
+        f"rc={rc}, bp25={'body_pages=25' in out}",
+    ))
+
+    cdir_bp3, tp_bp3 = _setup_clean_case(tmp_root, "audit_PDF_CEILING_42_AND_OVER")
+    pdf_39 = os.path.join(cdir_bp3, "ok_39p.pdf")
+    _make_paged_pdf(pdf_39, total_pages=39, ref_pg=32, ref_y=80, app_pg=33)
+    rc39, out39 = _run_audit(tp_bp3, ["--pdf", pdf_39])
+    pdf_43 = os.path.join(cdir_bp3, "over_43p.pdf")
+    _make_paged_pdf(pdf_43, total_pages=43, ref_pg=35, ref_y=80, app_pg=36)
+    rc43, out43 = _run_audit(tp_bp3, ["--pdf", pdf_43])
+    pdf_5 = os.path.join(cdir_bp3, "small_5p.pdf")
+    _make_paged_pdf(pdf_5, total_pages=5, ref_pg=4, ref_y=80, app_pg=5)
+    rc5, out5 = _run_audit(tp_bp3, ["--pdf", pdf_5])
+    results.append((
+        "audit_cumcm_paper PDF: PAGE_CEILING_42_AND_SMALL_EXEMPT",
+        rc39 == 0
+        and "body_pages=30" in out39
+        and "PDF_PAGE_OVER" not in out39
+        and rc43 != 0
+        and "PDF_PAGE_OVER" in out43
+        and rc5 == 0
+        and "body_pages=2" in out5
+        and "BODY_PAGES_SHORT" not in out5,
+        f"rc39={rc39}, rc43={rc43}, rc5={rc5}",
+    ))
+
 
 def run_render_figure_tests(tmp_root, results):
     svg_dir = os.path.join(tmp_root, "render_tests")
@@ -1575,6 +1784,80 @@ def run_render_figure_tests(tmp_root, results):
         '</g>',
         "DIAMOND_SHARED_EXIT",
     )
+
+    # 16. Iter9 FLOWCHART_RAINBOW_OVERUSE (4+ distinct mid/high-saturation hues -> WARN default, FAIL under --strict-palette; monochrome + 1 accent -> SAFE)
+    import render_cumcm_figure as rcf
+
+    rainbow_svg = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360">\n'
+        '<rect width="800" height="360" fill="#FFFFFF"/>\n'
+        '<g id="layer_shapes">'
+        '<g id="r1"><rect x="30" y="120" width="140" height="60" rx="6" fill="#C85A5A" stroke="#7F2F2F"/><text x="100" y="155" font-size="15" fill="#FFFFFF" text-anchor="middle">红节点</text></g>'
+        '<g id="r2"><rect x="220" y="120" width="140" height="60" rx="6" fill="#C8964A" stroke="#7F5C24"/><text x="290" y="155" font-size="15" fill="#FFFFFF" text-anchor="middle">橙节点</text></g>'
+        '<g id="r3"><polygon points="480,105 550,150 480,195 410,150" fill="#4B9A6E" stroke="#265A3D"/><text x="480" y="155" font-size="15" fill="#FFFFFF" text-anchor="middle">绿菱形</text></g>'
+        '<g id="r4"><polygon points="615,120 765,120 745,180 595,180" fill="#4B78B4" stroke="#25446E"/><text x="680" y="155" font-size="15" fill="#FFFFFF" text-anchor="middle">蓝输出</text></g>'
+        '</g><g id="layer_arrows">'
+        '<polyline points="170,150 220,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '<polyline points="360,150 410,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '<polyline points="550,150 605,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '</g></svg>\n'
+    )
+    rainbow_path_svg = rainbow_svg.replace(
+        '<polygon points="615,120 765,120 745,180 595,180" fill="#4B78B4" stroke="#25446E"/>',
+        '<path d="M 615 120 L 765 120 L 745 180 L 595 180 Z" fill="#4B78B4" stroke="#25446E"/>',
+    )
+    rb_svg_p = os.path.join(svg_dir, "FLOWCHART_RAINBOW_CLI.svg")
+    rb_png_p = os.path.join(svg_dir, "FLOWCHART_RAINBOW_CLI.png")
+    _write(rb_svg_p, rainbow_svg)
+    r_rb_warn = subprocess.run([sys.executable, RENDER_PY, rb_svg_p, rb_png_p, "--print-cm", "15.0"], capture_output=True, text=True, encoding="utf-8", errors="ignore")
+    r_rb_strict = subprocess.run([sys.executable, RENDER_PY, rb_svg_p, rb_png_p, "--print-cm", "15.0", "--strict-palette"], capture_output=True, text=True, encoding="utf-8", errors="ignore")
+    rb_out_w = r_rb_warn.stdout + "\n" + r_rb_warn.stderr
+    rb_out_s = r_rb_strict.stdout + "\n" + r_rb_strict.stderr
+    rb_iss, rb_st = rcf.audit_svg_source(rainbow_path_svg, print_cm=15.0)
+    rb_strict_iss, _ = rcf.audit_svg_source(rainbow_path_svg, print_cm=15.0, strict_palette=True)
+    rb_ok = (
+        len(rb_iss) == 0
+        and rb_st.get("distinct_chromatic_hues", 0) >= 4
+        and any("FLOWCHART_RAINBOW_OVERUSE" in w for w in rb_st.get("warnings", []))
+        and any("FLOWCHART_RAINBOW_OVERUSE" in e for e in rb_strict_iss)
+        and r_rb_warn.returncode == 0
+        and "WARN: FLOWCHART_RAINBOW_OVERUSE" in rb_out_w
+        and r_rb_strict.returncode != 0
+        and "FAIL: FLOWCHART_RAINBOW_OVERUSE" in rb_out_s
+    )
+    results.append((
+        "render_cumcm_figure: FLOWCHART_RAINBOW_OVERUSE",
+        rb_ok,
+        f"hues={rb_st.get('distinct_chromatic_hues')}, cli_w_rc={r_rb_warn.returncode}, cli_s_rc={r_rb_strict.returncode}",
+    ))
+
+    mono_svg = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360">\n'
+        '<rect width="800" height="360" fill="#FFFFFF"/>\n'
+        '<g id="layer_shapes">'
+        '<g id="m1"><rect x="30" y="120" width="140" height="60" rx="6" fill="#F8FAFC" stroke="#334155"/><text x="100" y="155" font-size="15" text-anchor="middle">数据输入</text></g>'
+        '<g id="m2"><rect x="220" y="120" width="140" height="60" rx="6" fill="#F1F5F9" stroke="#334155"/><text x="290" y="155" font-size="15" text-anchor="middle">特征构建</text></g>'
+        '<g id="m3"><polygon points="480,105 550,150 480,195 410,150" fill="#EBF2F8" stroke="#1D446B"/><text x="480" y="155" font-size="15" text-anchor="middle">收敛判定</text></g>'
+        '<g id="m4"><rect x="605" y="120" width="150" height="60" rx="6" fill="#1D446B" stroke="#1D446B"/><text x="680" y="155" font-size="15" fill="#FFFFFF" text-anchor="middle">核心输出</text></g>'
+        '</g><g id="layer_arrows">'
+        '<polyline points="170,150 220,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '<polyline points="360,150 410,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '<polyline points="550,150 605,150" fill="none" stroke="#334155" stroke-width="2"/>'
+        '</g></svg>\n'
+    )
+    mn_iss, mn_st = rcf.audit_svg_source(mono_svg, print_cm=15.0, strict_palette=True)
+    mn_ok = (
+        len(mn_iss) == 0
+        and mn_st.get("distinct_chromatic_hues", 99) <= 1
+        and len(mn_st.get("warnings", [])) == 0
+    )
+    results.append((
+        "render_cumcm_figure: FLOWCHART_MONOCHROME_ACCENT_SAFE",
+        mn_ok,
+        f"hues={mn_st.get('distinct_chromatic_hues')}, warns={len(mn_st.get('warnings', []))}",
+    ))
 
 
 def run_plot_and_diagram_kit_tests(tmp_root, results):
@@ -1942,7 +2225,7 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
     desc_left_ok = file_tbl.cell(1, 1).paragraphs[0].alignment == _WD_ALIGN.LEFT
     results.append((
         "cumcm_build_paper: WORD_TBL_HEADER_AND_TABULARX_LAYOUT",
-        len(tbl_hdr_nodes) == 2 and i5_wa["tbl_header_count"] == 2 and ratio_ok and desc_left_ok,
+        len(tbl_hdr_nodes) == 3 and i5_wa["tbl_header_count"] == 3 and ratio_ok and desc_left_ok,
         f"tbl_headers={len(tbl_hdr_nodes)}, grid_cols={grid_cols}, desc_left={desc_left_ok}",
     ))
 
@@ -2315,7 +2598,12 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
         "    一区 & 10.0 & 20.0 \\\\\n"
         "    二区 & 15.0 & 25.0 \\\\\n"
         "    三区 & 12.0 & 18.0 \\\\\n"
-        "    合计 & 37.0 & 63.0 \\\\\n"
+        "    四区 & 11.0 & 19.0 \\\\\n"
+        "    五区 & 14.0 & 21.0 \\\\\n"
+        "    六区 & 13.0 & 22.0 \\\\\n"
+        "    七区 & 16.0 & 24.0 \\\\\n"
+        "    八区 & 17.0 & 23.0 \\\\\n"
+        "    合计 & 108.0 & 172.0 \\\\\n"
         "    \\bottomrule\n"
         "  \\end{tabular}\n"
         "  \\begin{tablenotes}[flushleft]\n"
@@ -2325,14 +2613,20 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
         "\\end{table}\n"
         "\\begin{table}[htbp]\n"
         "  \\centering\n"
-        "  \\caption{普通无合计无表注三线表}\\label{tab:plain8}\n"
+        "  \\caption{普通无合计无表注长三线表}\\label{tab:plain8}\n"
         "  \\begin{tabular}{lrr}\n"
         "    \\toprule\n"
         "    方案 & 耗时 & 成本 \\\\\n"
         "    \\midrule\n"
         "    基准 & 5.2 & 100 \\\\\n"
-        "    方案甲 & 4.1 & 95 \\\\\n"
-        "    方案乙 & 3.8 & 92 \\\\\n"
+        "    方案一 & 4.9 & 98 \\\\\n"
+        "    方案二 & 4.7 & 97 \\\\\n"
+        "    方案三 & 4.5 & 96 \\\\\n"
+        "    方案四 & 4.3 & 95 \\\\\n"
+        "    方案五 & 4.2 & 94 \\\\\n"
+        "    方案六 & 4.1 & 93 \\\\\n"
+        "    方案七 & 3.9 & 92 \\\\\n"
+        "    方案八 & 3.8 & 91 \\\\\n"
         "    \\bottomrule\n"
         "  \\end{tabular}\n"
         "\\end{table}\n"
@@ -2369,15 +2663,15 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
     t_sum8 = i8_doc.tables[0]
     t_plain8 = i8_doc.tables[1]
     keep_next_ok = (
-        len(t_sum8.rows) == 5
+        len(t_sum8.rows) == 10
         and _row_has_keep_next(t_sum8.rows[0])       # header -> row 1
         and (not _row_has_keep_next(t_sum8.rows[1])) # middle row free
-        and (not _row_has_keep_next(t_sum8.rows[2])) # middle row free
-        and _row_has_keep_next(t_sum8.rows[3])       # penultimate -> 合计 row
-        and _row_has_keep_next(t_sum8.rows[4])       # last row -> 注： note
+        and (not _row_has_keep_next(t_sum8.rows[7])) # middle row free
+        and _row_has_keep_next(t_sum8.rows[8])       # penultimate -> 合计 row
+        and _row_has_keep_next(t_sum8.rows[9])       # last row -> 注： note
         and _row_has_keep_next(t_plain8.rows[0])     # header -> row 1
-        and (not _row_has_keep_next(t_plain8.rows[2]))
-        and (not _row_has_keep_next(t_plain8.rows[3]))
+        and (not _row_has_keep_next(t_plain8.rows[8]))
+        and (not _row_has_keep_next(t_plain8.rows[9]))
     )
     results.append((
         "cumcm_build_paper: WORD_SUMMARY_ROW_AND_NOTE_KEEP_NEXT",
@@ -2427,6 +2721,163 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
         and (not main_with_bad_ai["passed"])
         and any("WORD_AI_BARE_SCI_NOTATION" in e for e in main_with_bad_ai["errors"]),
         f"ai_pass={ai_bad_res['passed']}, cnt={ai_bad_res['bare_sci_count']}, main_pass={main_with_bad_ai['passed']}",
+    ))
+
+    # 9f. Iter9 Word OMML left-brace coupled equations (\left\{\begin{aligned}...\end{aligned}\right. and \begin{cases})
+    i9_dir = pathlib.Path(tmp_root) / "iter9_word_braced_omml"
+    i9_dir.mkdir(parents=True, exist_ok=True)
+    i9_tex = i9_dir / "main.tex"
+    i9_tex.write_text(
+        "\\documentclass{cumcm}\n"
+        "\\title{Iter9 Word 左大括号联立方程 OMML 渲染测试}\n"
+        "\\keywords{联立方程 \\quad 左大括号 \\quad 分段函数}\n"
+        "\\begin{document}\n"
+        "\\begin{abstract}\n"
+        "本文验证左大括号联立方程组与分段函数在 Word OMML 中的原生渲染质量。\n"
+        "\\end{abstract}\n"
+        "\\section{模型建立}\n"
+        "热传导定解问题由式\\eqref{eq:i9_pde}给出，线性约束由式\\eqref{eq:i9_leftamp}给出，"
+        "分段函数与二元联立系统分别由式\\eqref{eq:i9_cases2}与式\\eqref{eq:i9_cases1}给出。\n"
+        "\\begin{equation}\n"
+        "\\left\\{\n"
+        "\\begin{aligned}\n"
+        "\\frac{\\partial T}{\\partial t} &= \\alpha \\frac{\\partial^2 T}{\\partial x^2}, \\\\\n"
+        "T(x, 0) &= T_0, \\\\\n"
+        "-\\lambda \\left.\\frac{\\partial T}{\\partial x}\\right|_{x=0} &= q_0.\n"
+        "\\end{aligned}\n"
+        "\\right. \\label{eq:i9_pde}\n"
+        "\\end{equation}\n"
+        "\\begin{equation}\n"
+        "\\left\\{\n"
+        "\\begin{aligned}\n"
+        "& x_1 + x_2 \\le 10, \\\\\n"
+        "& 2 x_1 - x_2 \\ge 3.\n"
+        "\\end{aligned}\n"
+        "\\right. \\label{eq:i9_leftamp}\n"
+        "\\end{equation}\n"
+        "\\begin{equation}\n"
+        "f(x) = \\begin{cases}\n"
+        "x^2 + 1, & x \\ge 0, \\\\\n"
+        "-x, & x < 0.\n"
+        "\\end{cases} \\label{eq:i9_cases2}\n"
+        "\\end{equation}\n"
+        "\\begin{equation}\n"
+        "\\begin{cases}\n"
+        "u + v = 5, \\\\\n"
+        "u - v = 1.\n"
+        "\\end{cases} \\label{eq:i9_cases1}\n"
+        "\\end{equation}\n"
+        "\\aideclaration{本参赛队使用人工智能工具辅助代码调试，全部公式推导与数值结果由队员独立核验，详细情况见支撑材料。}\n"
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem{r1} 陶文铨. 数值传热学[M]. 2版. 西安: 西安交通大学出版社, 2001.\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    i9_ms = cbp.parse_latex_manuscript(i9_tex)
+    i9_docx = i9_dir / "main.docx"
+    cbp.generate_word_manuscript(i9_ms, i9_docx)
+    i9_wa = cbp.audit_word_docx(i9_docx, source_stats=i9_ms["source_stats"])
+    i9_doc = _DocxDoc(str(i9_docx))
+    with _zf.ZipFile(str(i9_docx), "r") as zf_i9:
+        i9_root = _et.fromstring(zf_i9.read("word/document.xml"))
+
+    brace_d_nodes = []
+    for d_node in i9_root.xpath("//*[local-name()='d']"):
+        begs = d_node.xpath("./*[local-name()='dPr']/*[local-name()='begChr']/@*[local-name()='val']")
+        ends = d_node.xpath("./*[local-name()='dPr']/*[local-name()='endChr']/@*[local-name()='val']")
+        grows = d_node.xpath("./*[local-name()='dPr']/*[local-name()='grow']/@*[local-name()='val']")
+        inner_ms = d_node.xpath("./*[local-name()='e']/*[local-name()='m']")
+        if begs == ["{"] and ends == [""] and grows == ["1"] and inner_ms:
+            mrs = inner_ms[0].xpath("./*[local-name()='mr']")
+            if len(mrs) >= 2:
+                brace_d_nodes.append((d_node, inner_ms[0], len(mrs)))
+
+    empty_e_i9 = [
+        e for e in i9_root.xpath("//*[local-name()='mr']/*[local-name()='e'] | //*[local-name()='d']/*[local-name()='e']")
+        if len(e) == 0
+    ]
+    eq_tbls_i9 = [t for t in i9_doc.tables if cbp._is_equation_layout_table(t)]
+    eq_nums_i9 = [t.cell(0, 1).text.strip() for t in eq_tbls_i9]
+    eq_right_ok = all(t.cell(0, 1).paragraphs[0].alignment == _WD_ALIGN.RIGHT for t in eq_tbls_i9)
+    # Check matrix column alignments: eq1 (aligned =) has [right, left]; eq2 (leading &) has [left]
+    mc_jc_eq1 = brace_d_nodes[0][1].xpath(".//*[local-name()='mcJc']/@*[local-name()='val']") if len(brace_d_nodes) >= 1 else []
+    mc_jc_eq2 = brace_d_nodes[1][1].xpath(".//*[local-name()='mcJc']/@*[local-name()='val']") if len(brace_d_nodes) >= 2 else []
+    i9_ok = (
+        i9_wa["passed"]
+        and i9_wa["error_count"] == 0
+        and i9_wa["empty_omml_cell_count"] == 0
+        and len(empty_e_i9) == 0
+        and len(brace_d_nodes) == 4
+        and [x[2] for x in brace_d_nodes] == [3, 2, 2, 2]
+        and mc_jc_eq1 == ["right", "left"]
+        and mc_jc_eq2 == ["left"]
+        and eq_nums_i9 == ["(1)", "(2)", "(3)", "(4)"]
+        and eq_right_ok
+    )
+    results.append((
+        "cumcm_build_paper: WORD_OMML_LEFT_BRACE_ALIGNED_AND_CASES",
+        i9_ok,
+        f"passed={i9_wa['passed']}, brace_m={len(brace_d_nodes)}, rows={[x[2] for x in brace_d_nodes]}, jc1={mc_jc_eq1}, jc2={mc_jc_eq2}, nums={eq_nums_i9}",
+    ))
+
+    # 9m. Iter9.5: compact non-longtable tables (<=8 data rows) & compact algorithms (<=22 lines) stay intact via keepNext
+    kt_dir = pathlib.Path(tmp_root) / "word_compact_keep"
+    kt_dir.mkdir(parents=True, exist_ok=True)
+    long_rows_tex = "\n".join(f"R{k} & 参数{k} & {k}.0 \\\\" for k in range(1, 15))
+    kt_tex = (
+        r"\documentclass{cumcm}" "\n"
+        r"\title{短表与算法框防断页测试}" "\n"
+        r"\begin{document}" "\n"
+        r"\maketitle" "\n"
+        r"\begin{abstract}" "\n"
+        r"测试紧凑三线表与算法框在 Word 导出时整体保持同页。" "\n"
+        r"\keywords{防断页；三线表；算法框}" "\n"
+        r"\end{abstract}" "\n"
+        r"\section{方法与表格}" "\n"
+        r"\begin{algorithm}[H]" "\n"
+        r"\caption{紧凑算法示例}" "\n"
+        r"\begin{algorithmic}[1]" "\n"
+        r"\Require 初始参数 $x_0$" "\n"
+        r"\Ensure 最优解 $x^*$" "\n"
+        r"\State 初始化 $k \gets 0$" "\n"
+        r"\State 计算目标函数 $f(x_k)$" "\n"
+        r"\State \Return $x_k$" "\n"
+        r"\end{algorithmic}" "\n"
+        r"\end{algorithm}" "\n"
+        r"\begin{table}[htbp]" "\n"
+        r"\centering\caption{紧凑四行参数表}" "\n"
+        r"\begin{tabular}{lcc}\toprule" "\n"
+        r"指标 & 数值 & 单位 \\\midrule" "\n"
+        r"推力 & 7500 & N \\" "\n"
+        r"比冲 & 308 & s \\" "\n"
+        r"初质量 & 2400 & kg \\" "\n"
+        r"安全裕度 & 6.51 & kg \\\bottomrule" "\n"
+        r"\end{tabular}\end{table}" "\n"
+        r"\begin{table}[htbp]" "\n"
+        r"\centering\caption{长十四行对比表}" "\n"
+        r"\begin{tabular}{lcc}\toprule" "\n"
+        r"编号 & 名称 & 指标值 \\\midrule" "\n"
+        + long_rows_tex + "\n"
+        r"\bottomrule\end{tabular}\end{table}" "\n"
+        r"\end{document}" "\n"
+    )
+    kt_tex_p = kt_dir / "main.tex"
+    kt_tex_p.write_text(kt_tex, encoding="utf-8")
+    kt_docx_p = kt_dir / "main.docx"
+    kt_ms = cbp.parse_latex_manuscript(kt_tex_p)
+    cbp.generate_word_manuscript(kt_ms, kt_docx_p)
+    kt_wa = cbp.audit_word_docx(kt_docx_p, source_stats=kt_ms["source_stats"])
+    kt_doc = _DocxDoc(str(kt_docx_p))
+    data_tbls_kt = [t for t in kt_doc.tables if not cbp._is_equation_layout_table(t)]
+    alg_tbl_kt, short_tbl_kt, long_tbl_kt = data_tbls_kt[0], data_tbls_kt[1], data_tbls_kt[2]
+    alg_keep_ok = all(alg_tbl_kt.cell(r, 0).paragraphs[0].paragraph_format.keep_with_next for r in range(len(alg_tbl_kt.rows) - 1))
+    short_keep_ok = all(short_tbl_kt.cell(r, 0).paragraphs[0].paragraph_format.keep_with_next for r in range(len(short_tbl_kt.rows) - 1))
+    long_mid_free = not bool(long_tbl_kt.cell(5, 0).paragraphs[0].paragraph_format.keep_with_next)
+    results.append((
+        "cumcm_build_paper: WORD_COMPACT_TABLE_AND_ALGO_KEEP_TOGETHER",
+        kt_wa["passed"] and alg_keep_ok and short_keep_ok and long_mid_free,
+        f"passed={kt_wa['passed']}, alg={alg_keep_ok}, short={short_keep_ok}, long_mid_free={long_mid_free}",
     ))
 
     # 10. Iter3-Scripts plot_kit upgrades: TEXT_OVER_LINE_SEGMENT, DATA_CLIPPED_YLIM, RAW_ASCII_MATH_LABEL
@@ -2651,6 +3102,48 @@ def run_plot_and_diagram_kit_tests(tmp_root, results):
     dk_ok_errs = pk.check_mpl_collisions(fig_dk_ok)
     plt.close(fig_dk_ok)
     results.append(("cumcm_plot_kit: TEXT_DARK_BG_CONTRAST_SAFE", not any("TEXT_DARK_BG_CONTRAST" in e for e in dk_ok_errs), str(dk_ok_errs[:2])))
+
+    # 11e. Iter9.5 3D callout box & curved arrow vs 3D axis labels + clean 3D positive
+    fig_3d_box = plt.figure(figsize=(6.2, 4.4))
+    ax_3d_box = fig_3d_box.add_subplot(111, projection="3d")
+    pk.setup_cumcm_3d_ax(ax_3d_box, xlabel="东西向距离 $x$ (m)", ylabel="南北向距离 $y$ (m)", zlabel="高程 $z$ (m)")
+    X3, Y3 = np.meshgrid(np.linspace(-2, 2, 16), np.linspace(-2, 2, 16))
+    Z3 = np.exp(-0.4 * (X3**2 + Y3**2)) * 5.0
+    pk.plot_3d_surface_with_contours(ax_3d_box, X3, Y3, Z3, cmap="viridis", add_colorbar=False)
+    fig_3d_box.canvas.draw()
+    _r_box = fig_3d_box.canvas.get_renderer()
+    _xl_bb = ax_3d_box.xaxis.label.get_window_extent(_r_box)
+    _ax_bb3 = ax_3d_box.get_window_extent(_r_box)
+    _u_xl = ((0.5 * (_xl_bb.x0 + _xl_bb.x1)) - _ax_bb3.x0) / max(1.0, _ax_bb3.width)
+    _v_xl = ((0.5 * (_xl_bb.y0 + _xl_bb.y1)) - _ax_bb3.y0) / max(1.0, _ax_bb3.height)
+    pk.annotate_3d_detail(ax_3d_box, (0.0, 0.0, 5.0), (_u_xl, _v_xl), "重叠标签框", ha="center", va="center")
+    e_3d_box = pk.check_mpl_collisions(fig_3d_box)
+    plt.close(fig_3d_box)
+    results.append(("cumcm_plot_kit: 3D_CALLOUT_OVER_AXIS_LABEL", any("CALLOUT_OVER_3D_LABEL" in e for e in e_3d_box), str(e_3d_box[:2])))
+
+    fig_3d_arr = plt.figure(figsize=(6.2, 4.4))
+    ax_3d_arr = fig_3d_arr.add_subplot(111, projection="3d")
+    pk.setup_cumcm_3d_ax(ax_3d_arr, xlabel="东西向距离 $x$ (m)", ylabel="南北向距离 $y$ (m)", zlabel="高程 $z$ (m)")
+    pk.plot_3d_surface_with_contours(ax_3d_arr, X3, Y3, Z3, cmap="viridis", add_colorbar=False)
+    fig_3d_arr.canvas.draw()
+    _r_arr = fig_3d_arr.canvas.get_renderer()
+    _xl_bb2 = ax_3d_arr.xaxis.label.get_window_extent(_r_arr)
+    _ax_bb4 = ax_3d_arr.get_window_extent(_r_arr)
+    _u_below = ((0.5 * (_xl_bb2.x0 + _xl_bb2.x1)) - _ax_bb4.x0) / max(1.0, _ax_bb4.width) - 0.06
+    _v_below = ((_xl_bb2.y0 - 38.0) - _ax_bb4.y0) / max(1.0, _ax_bb4.height)
+    pk.annotate_3d_detail(ax_3d_arr, (0.0, 0.0, 5.0), (_u_below, _v_below), "底端引线穿过轴标", rad=0.0, ha="center", va="top")
+    e_3d_arr = pk.check_mpl_collisions(fig_3d_arr)
+    plt.close(fig_3d_arr)
+    results.append(("cumcm_plot_kit: 3D_ARROW_OVER_AXIS_LABEL", any("ARROW_OVER_3D_LABEL" in e for e in e_3d_arr), str(e_3d_arr[:2])))
+
+    fig_3d_ok = plt.figure(figsize=(6.4, 4.5))
+    ax_3d_ok = fig_3d_ok.add_subplot(111, projection="3d")
+    pk.setup_cumcm_3d_ax(ax_3d_ok, xlabel="变量 $x_1$", ylabel="变量 $x_2$", zlabel="响应 $J$")
+    pk.plot_3d_surface_with_contours(ax_3d_ok, X3, Y3, Z3, cmap="YlGnBu", add_colorbar=False)
+    pk.annotate_3d_detail(ax_3d_ok, (0.0, 0.0, 5.0), (0.04, 0.88), "全局最优峰", rad=-0.12)
+    e_3d_ok = pk.check_mpl_collisions(fig_3d_ok)
+    plt.close(fig_3d_ok)
+    results.append(("cumcm_plot_kit: 3D_CLEAN_CALLOUT_SAFE", len(e_3d_ok) == 0, str(e_3d_ok[:2])))
 
 
 def run_purity_auditor_tests(tmp_root, results):

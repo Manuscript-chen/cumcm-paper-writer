@@ -42,6 +42,79 @@ def find_browser_exe() -> str:
     raise FileNotFoundError("Chrome or Edge executable not found for headless SVG rendering.")
 
 
+CSS_NAMED_COLORS = {
+    "white": (255, 255, 255), "black": (0, 0, 0), "gray": (128, 128, 128), "grey": (128, 128, 128),
+    "silver": (192, 192, 192), "lightgray": (211, 211, 211), "lightgrey": (211, 211, 211),
+    "darkgray": (169, 169, 169), "darkgrey": (169, 169, 169), "whitesmoke": (245, 245, 245),
+    "gainsboro": (220, 220, 220), "dimgray": (105, 105, 105), "dimgrey": (105, 105, 105),
+    "red": (255, 0, 0), "crimson": (220, 20, 60), "tomato": (255, 99, 71), "coral": (255, 127, 80),
+    "salmon": (250, 128, 114), "orange": (255, 165, 0), "darkorange": (255, 140, 0),
+    "gold": (255, 215, 0), "yellow": (255, 255, 0), "goldenrod": (218, 165, 32),
+    "olive": (128, 128, 0), "lime": (0, 255, 0), "green": (0, 128, 0), "forestgreen": (34, 139, 34),
+    "seagreen": (46, 139, 87), "teal": (0, 128, 128), "cyan": (0, 255, 255), "aqua": (0, 255, 255),
+    "turquoise": (64, 224, 208), "skyblue": (135, 206, 235), "steelblue": (70, 130, 180),
+    "royalblue": (65, 105, 225), "blue": (0, 0, 255), "navy": (0, 0, 128), "indigo": (75, 0, 130),
+    "purple": (128, 0, 128), "violet": (238, 130, 238), "orchid": (218, 112, 214),
+    "magenta": (255, 0, 255), "fuchsia": (255, 0, 255), "pink": (255, 192, 203),
+    "maroon": (128, 0, 0), "chocolate": (210, 105, 30), "plum": (221, 160, 221),
+    "lightgreen": (144, 238, 144), "lightblue": (173, 216, 230), "lightcoral": (240, 128, 128),
+    "lightpink": (255, 182, 193), "lightsalmon": (255, 160, 122), "khaki": (240, 230, 140),
+}
+
+
+def _parse_svg_color_rgb(color: str):
+    """Parse hex (#rgb/#rrggbb), rgb()/rgba(), or CSS color name into (r, g, b) in [0, 1]."""
+    c = (color or "").strip().lower()
+    if not c or c in ("none", "transparent", "inherit", "currentcolor") or c.startswith("url("):
+        return None
+    if re.fullmatch(r"#[0-9a-f]{6}", c):
+        return (int(c[1:3], 16) / 255.0, int(c[3:5], 16) / 255.0, int(c[5:7], 16) / 255.0)
+    if re.fullmatch(r"#[0-9a-f]{3}", c):
+        return (int(c[1] * 2, 16) / 255.0, int(c[2] * 2, 16) / 255.0, int(c[3] * 2, 16) / 255.0)
+    m_rgb = re.fullmatch(
+        r"rgba?\(\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)(?:\s*,\s*([0-9.]+))?\s*\)",
+        c,
+    )
+    if m_rgb:
+        if m_rgb.group(4) is not None and float(m_rgb.group(4)) <= 0.0:
+            return None
+        vals = []
+        for idx in (1, 2, 3):
+            tok = m_rgb.group(idx)
+            if tok.endswith("%"):
+                vals.append(max(0.0, min(1.0, float(tok[:-1]) / 100.0)))
+            else:
+                vals.append(max(0.0, min(1.0, float(tok) / 255.0)))
+        return (vals[0], vals[1], vals[2])
+    if c in CSS_NAMED_COLORS:
+        r, g, b = CSS_NAMED_COLORS[c]
+        return (r / 255.0, g / 255.0, b / 255.0)
+    return None
+
+
+def _extract_svg_fill(elem) -> str:
+    fv = (elem.attrib.get("fill") or "").strip()
+    if fv:
+        return fv
+    st = elem.attrib.get("style") or ""
+    m = re.search(r"(?:^|;)\s*fill\s*:\s*([^;]+)", st, re.I)
+    return m.group(1).strip() if m else ""
+
+
+def _hue_dist_deg(h1: float, h2: float) -> float:
+    d = abs(h1 - h2) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _cluster_chromatic_hues(hues_deg, min_gap_deg: float = 25.0):
+    """Group circular hue angles (0..360 deg) so distinct clusters are separated by >= min_gap_deg."""
+    clusters = []
+    for h in sorted(hues_deg):
+        if not any(_hue_dist_deg(h, c) < min_gap_deg for c in clusters):
+            clusters.append(h)
+    return clusters
+
+
 def _is_chromatic_hex(color: str) -> bool:
     c = (color or "").strip().lower()
     if not re.match(r"^#[0-9a-f]{6}$", c):
@@ -67,9 +140,10 @@ MAX_SVG_BYTES = 5 * 1024 * 1024
 
 
 def audit_svg_source(svg_content: str, max_chars_per_node: int = 20, max_arrow_chars: int = 7,
-                     print_cm: float = 15.2, min_print_pt: float = 7.0):
+                     print_cm: float = 15.2, min_print_pt: float = 7.0, strict_palette: bool = False):
     svg_bytes = len(svg_content.encode("utf-8"))
     issues = []
+    warnings = []
     if svg_bytes > MAX_SVG_BYTES:
         issues.append(
             f"FIG_SVG_BLOAT: SVG size {svg_bytes / (1024 * 1024):.2f} MB exceeds 5.00 MB limit"
@@ -78,20 +152,31 @@ def audit_svg_source(svg_content: str, max_chars_per_node: int = 20, max_arrow_c
     vb = root.attrib.get("viewBox", "")
     if vb:
         parts = [float(x) for x in vb.replace(",", " ").split()]
-        svg_w = parts[2]
+        svg_w, svg_h = parts[2], parts[3]
     else:
         svg_w = float(re.sub(r"[^0-9.]", "", root.attrib.get("width", "900")))
+        svg_h = float(re.sub(r"[^0-9.]", "", root.attrib.get("height", "500")))
     pt_per_px = (print_cm / 2.54 * 72.0) / max(svg_w, 1.0)
 
     color_boxes = 0
     dashed_boxes = 0
     text_nodes = 0
     min_pt_seen = 999.0
+    chromatic_hues = []
 
-    def walk(elem, in_graphic=False):
+    def _record_node_fill_hue(fill_str: str):
+        rgb = _parse_svg_color_rgb(fill_str)
+        if rgb is None:
+            return
+        h_norm, l_val, s_val = colorsys.rgb_to_hls(rgb[0], rgb[1], rgb[2])
+        if s_val > 0.25 and 0.15 < l_val < 0.90:
+            chromatic_hues.append(h_norm * 360.0)
+
+    def walk(elem, in_graphic=False, in_defs=False):
         nonlocal color_boxes, dashed_boxes, text_nodes, min_pt_seen
         tag = elem.tag.split("}")[-1]
-        is_graphic = in_graphic or (elem.attrib.get("data-role") == "graphic")
+        is_defs = in_defs or (tag in ("defs", "marker", "clipPath", "mask", "pattern"))
+        is_graphic = in_graphic or (elem.attrib.get("data-role") in ("graphic", "domain-visual"))
         if tag in ("radialGradient", "linearGradient", "feDropShadow"):
             issues.append(f"FLAT_MATTE_BAN: <{tag}> forbidden in academic flat-matte schematics")
         elif tag == "rect":
@@ -99,7 +184,8 @@ def audit_svg_source(svg_content: str, max_chars_per_node: int = 20, max_arrow_c
                 rx = float(elem.attrib.get("rx", "0"))
                 w = float(elem.attrib.get("width", "0"))
                 h = float(elem.attrib.get("height", "999"))
-                fill_val = elem.attrib.get("fill", "none").strip().lower()
+                fill_raw = _extract_svg_fill(elem)
+                fill_val = (fill_raw or "none").strip().lower()
                 if rx >= 10.0 and h <= 48.0:
                     issues.append(f"PILL_BAN: rounded pill rect(rx={rx:g}, h={h:g})")
                 if not is_graphic and elem.attrib.get("stroke-dasharray", "").strip():
@@ -109,8 +195,14 @@ def audit_svg_source(svg_content: str, max_chars_per_node: int = 20, max_arrow_c
                         issues.append(f"EDGE_STRIPE_BAN: decorative edge bar ({w:g}x{h:g})")
                 if not is_graphic and w >= 52.0 and h >= 18.0 and _is_chromatic_hex(fill_val):
                     color_boxes += 1
+                is_bg_rect = (w >= 0.9 * svg_w and h >= 0.9 * svg_h)
+                if not is_defs and not is_graphic and not is_bg_rect and w >= 16.0 and h >= 12.0:
+                    _record_node_fill_hue(fill_raw)
             except ValueError:
                 pass
+        elif tag in ("polygon", "path"):
+            if not is_defs and not is_graphic:
+                _record_node_fill_hue(_extract_svg_fill(elem))
         elif tag == "text":
             text_nodes += 1
             txt = "".join(elem.itertext()).strip()
@@ -138,16 +230,28 @@ def audit_svg_source(svg_content: str, max_chars_per_node: int = 20, max_arrow_c
                 issues.append(f"NODE_TEXT_LONG: '{txt}' ({eq_len:.1f} > {max_chars_per_node})")
 
         for child in elem:
-            walk(child, is_graphic)
+            walk(child, is_graphic, is_defs)
 
     walk(root)
     if dashed_boxes > 4:
         issues.append(f"DASHED_SPAM: {dashed_boxes} dashed zones (max 4)")
+    hue_clusters = _cluster_chromatic_hues(chromatic_hues, min_gap_deg=25.0)
+    if len(hue_clusters) >= 4:
+        rainbow_msg = (
+            f"FLOWCHART_RAINBOW_OVERUSE: Schematic uses {len(hue_clusters)} distinct mid/high-saturation "
+            f"chromatic fill hues (H={[round(h) for h in hue_clusters]} deg; >= 4); prefer monochrome "
+            f"grayscale logic styling with at most 1 restrained accent hue."
+        )
+        warnings.append(rainbow_msg)
+        if strict_palette:
+            issues.append(rainbow_msg)
     return issues, {
         "color_boxes": color_boxes,
         "dashed_boxes": dashed_boxes,
         "text_nodes": text_nodes,
         "min_print_pt": round(min_pt_seen, 2) if min_pt_seen < 999 else 0.0,
+        "distinct_chromatic_hues": len(hue_clusters),
+        "warnings": warnings,
     }
 
 
@@ -193,6 +297,7 @@ def render_svg(
     max_chars_per_node: int = 20,
     max_text_nodes: int = 60,
     min_print_pt: float = 7.0,
+    strict_palette: bool = False,
 ):
     svg_bytes = os.path.getsize(svg_path)
     if svg_bytes > MAX_SVG_BYTES:
@@ -207,7 +312,11 @@ def render_svg(
         svg_src = f.read()
 
     static_issues, static_stats = audit_svg_source(
-        svg_src, max_chars_per_node=max_chars_per_node, print_cm=print_cm, min_print_pt=min_print_pt
+        svg_src,
+        max_chars_per_node=max_chars_per_node,
+        print_cm=print_cm,
+        min_print_pt=min_print_pt,
+        strict_palette=strict_palette,
     )
     if static_stats["text_nodes"] > max_text_nodes:
         static_issues.append(f"TEXT_DENSITY: {static_stats['text_nodes']} text nodes > {max_text_nodes}")
@@ -680,6 +789,7 @@ def main():
     ap.add_argument("--min-print-pt", type=float, default=7.0)
     ap.add_argument("--audit-raster", default="", help="Audit an existing scientific plot PNG")
     ap.add_argument("--min-width", type=int, default=1200)
+    ap.add_argument("--strict-palette", action="store_true", help="Promote FLOWCHART_RAINBOW_OVERUSE warning to hard failure")
     args = ap.parse_args()
 
     if args.audit_raster:
@@ -696,10 +806,14 @@ def main():
         args.input, args.output, pdf_out=args.pdf_out, gray_out=args.gray_out,
         mask_out=args.mask_out, print_cm=args.print_cm, dpi=args.dpi,
         max_chars_per_node=args.max_chars_per_node, min_print_pt=args.min_print_pt,
+        strict_palette=args.strict_palette,
     )
     print(f"[SVG RENDER] {args.output} -> {stats}")
     for it in issues:
         print("  FAIL:", it)
+    for w in stats.get("warnings", []):
+        if w not in issues:
+            print("  WARN:", w)
     sys.exit(1 if issues else 0)
 
 

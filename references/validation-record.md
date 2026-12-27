@@ -159,7 +159,7 @@
 
 ---
 
-### 大规模跨题型隔离盲测演进实录（2026-12-26 至 2026-12-27 | Wave 1 至 Wave 6，累计 28 篇未见国赛真题全量独立红队终审，覆盖 A 至 E）
+### 大规模跨题型隔离盲测演进实录（2026-12-26 至 2026-12-27 | Wave 1 至 Wave 7，累计 30 篇未见国赛真题全量独立红队终审，覆盖 A 至 E）
 
 > 本节一律以**全新上下文独立评委红队**实测为准，绝不采信作者自检分或编译零报错作为达标证据；严苛国一门槛统一定义为：`weighted_score >= 85.0` 且 `defect_counts.high == 0` 且 `pdf_submittable == true`。
 
@@ -172,12 +172,13 @@
 | **Wave 3 返工验真**（`2020 D` v2） | `2020 D` 根因返工独立复审 | 1/1 (100%) | **89.20**（+9.00） | **0**（4→0） | **1/1 (100%)** | 复审通过（W3 终态 2/4） | 四项高危全部在源码与数学层清零，独立红队评 `准国一`（PDF 与 705 处 OMML Word 双达标） |
 | **Wave 4**（迭代 4 独立对抗 6.5） | A×1、B×1、C×1、D×1、E×1（5 篇全题型） | 5/5 (100%) | **85.40** | **1.00** | 2/5 (40%) | **3/5 (60.0%)** | **`2016 A`（90.40/0H）**、**`2022 C`（89.10/0H）**、**`2022 E`（86.45/0H，首过 E 题）**首轮达标；`2014 D` 与 `2016 B` 暴露未入账实体计数与 Word 细节并驱动迭代 5 至 7 彻底修补 |
 | **Wave 5**（迭代 6 至 7 完整版） | B×1、C×1、D×1（3 篇） | 3/3 (100%) | **87.17** | **0.67** | **3/3 (100%)** | **2/3 (66.7%)** | **`2015 D`（91.75/0H）**与 **`2014 C`（89.75/0H）** 首轮双格式直接达标；`presentation_ai` 升至 **90.33**，真实 Word COM 可交率升至 **100%**；`2015 B` 驱动迭代 8 补齐 Probe 8 与 B 题五重防伪审查 |
-| **Wave 6**（迭代 8 B 题攻坚） | B×3（`2018 B`、`2014 B`、`2011 B`） | 3/3 (100%) | **91.89** | **0.00** | **3/3 (100%)** | **3/3 (100.0%)** | **`2018 B`（92.48/0H，全批 28 篇最高分，18 表 Excel 零物理违约）**、**`2014 B`（92.40/0H）**、**`2011 B`（90.80/0H）**三篇覆盖离散调度、三维几何与城市路网三大 B 题子型全部 90+ 一次过国一线，实现 A 至 E 全五题型稳定达标 |
+| **Wave 6**（迭代 8 B 题攻坚） | B×3（`2018 B`、`2014 B`、`2011 B`） | 3/3 (100%) | **91.89** | **0.00** | **3/3 (100%)** | **3/3 (100.0%)** | **`2018 B`（92.48/0H，全批 30 篇最高分，18 表 Excel 零物理违约）**、**`2014 B`（92.40/0H）**、**`2011 B`（90.80/0H）**三篇覆盖离散调度、三维几何与城市路网三大 B 题子型全部 90+ 一次过国一线，实现 A 至 E 全五题型稳定达标 |
+| **Wave 7**（迭代 9 工艺与 3D 升级） | A×1、B×1（`2014 A`、`2012 B`） | 2/2 (100%) | **87.02** | **0.50** | **2/2 (100%)** | **1/2 (50.0%)** | **`2014 A`（91.08/0H，`准国一`，纯正文 30 页、4 幅 3D 月面与轨迹图、7 项工艺全过）**；`2012 B`（82.95/1H，国二上，纯正文 27.3 页、5 项工艺过）真实暴露立面遮阳单调方向误用、3D 引线穿过坐标轴标及 Word 短表跨页拆断，随即驱动迭代 9.5 补齐全部共性防护 |
 
 *\*注：Wave 3 三篇（`2015 C`/`2016 C`/`2018 A`）经迭代 5 `Iter5-WordPolish` 重出并通过 Word COM 逐页真渲染目检清零全部瑕疵，连同 `2020 D` v2 独立复审，Wave 3 四篇 Word 全部可提交。*
 
-- **迭代 5 至 8 固化成果（面向全批 28 篇盲测实证修订）**：
+- **迭代 5 至 9.5 固化成果（面向全批 30 篇独立盲测实证修订）**：
   1. 新增 `scripts/verify_modeling_integrity.py`（八大端到端探针：AST 硬编码窗与核心函数漏调、连续超参暗绑消融、跨阶段 `u_c` 照抄与下界违背、跨表文动态计数冲突、正文未入账实体总计数 `UNLEDGERED_ENTITY_COUNT`、`STALE_RESULT_TIMESTAMPS`、`HARDCODED_ZERO_VIOLATION`、`ZERO_DUAL_BOUND_CSV` 及 `integrity_manifest.json` 契约），在返工前 `2020 D` 四项高危、`2014 D` 未入账计数 `79`、`2015 B` 硬编码零越界与 `2015 D` 零对偶下界行上 100% 精准命中，在其余真实健康盲测论文上实测 `0.0%` 误杀；
-  2. 经 Microsoft Word COM 真实渲染逐页目检连续四轮精修 `scripts/cumcm_build_paper.py`（修复空 OMML 虚线框、`page_break_before` 消除空白第二页、`\text{\eqref{}}` 解析、`\Else` 与 `\State \Return` 保留及 `WORD_ALGO_EMPTY_BRANCH`、`longtable` 控制区剥离及 `WORD_LONGTABLE_CONTROL_LEAK`、`<w:br/>` 防撕裂及 `WORD_JUSTIFY_SOFT_BREAK`、OMML `\top` 与 `\substack` 垂直堆叠映射、无框双列表右对齐公式编号、内容感知非均匀宽列与多符号拆分防裁切、`<w:keepNext/>` 消除孤表头与孤立合计行、真上标升序压缩引用、Unicode 真负号 `−`、修复 `id(cell._tc)` 指针复用、附录标题去重与净场 `ai_declaration.docx` 同步科学计数校验），推动 Wave 5 至 Wave 6 真实 Word 可交率达到连续 **`6/6 (100.0%)`**；
-  3. 在 `templates/cumcm.cls` 内置零冲突引用升序压缩，并在 `type-B-geometry-optimization.md`、`stage-04`、`stage-06` 与 `global-review-gates.md` 固化 B 题五重防伪审查与开放型政策反事实纪律，推动独立对抗阶段 6.5 启用后的 Wave 4 至 Wave 6 共 11 篇全五题型首轮达标率达 **`8/11 (72.7%)`**，最新迭代 6 至 8（Wave 5 至 Wave 6 共 6 篇）达 **`5/6 (83.3%)`**、均分 **`89.53`**、Wave 6 B 题 **`3/3 (100.0%)`** 均破 90 分；
-  4. 终态质量验证：`scripts/test_auditors_negative.py` 全绿通过 **`220/220 PASSED`**，子 Skill 与母体 `audit_skill_purity.py` 均达成 **`Errors: 0 | Warnings: 0`**，`SKILL.md` 严格控制在 5,955 / 6,000 字符内。
+  2. 经 Microsoft Word COM 真实渲染逐页目检连续五轮精修 `scripts/cumcm_build_paper.py`（修复空 OMML 虚线框、`page_break_before` 消除空白第二页、`\text{\eqref{}}` 解析、`\Else` 与 `\State \Return` 保留及 `WORD_ALGO_EMPTY_BRANCH`、`longtable` 控制区剥离及 `WORD_LONGTABLE_CONTROL_LEAK`、`<w:br/>` 防撕裂及 `WORD_JUSTIFY_SOFT_BREAK`、OMML `\top` 与 `\substack` 垂直堆叠映射、规范 `<m:d>` 原生可伸缩左大括号联立方程组、无框双列表右对齐公式编号、内容感知非均匀宽列与多符号拆分防裁切、`<w:keepNext/>` 消除孤表头、孤立合计行及短表与算法框跨页拆断、真上标升序压缩引用、Unicode 真负号 `−`、修复 `id(cell._tc)` 指针复用、附录标题去重与净场 `ai_declaration.docx` 同步科学计数校验），推动 Wave 5 至 Wave 7 真实 Word 可交率达到连续 **`8/8 (100.0%)`**；
+  3. 迭代 9 与 9.5 全面实现国赛七项核心专业工艺：消色差黑白 ISO 5807 逻辑流程图引擎（`MONO_LOGIC_PALETTE`、标准菱形“是”与“否”双出口及 `FLOWCHART_RAINBOW_OVERUSE` 告警）、单列三列纵向符号表（`NOTATION_DUAL_COL_CRAMPED` 硬拦截）、左大括号联立方程组（`EQ_COMMA_PACKED` 告警）、相邻浮动体不少于 80 汉字定量解读（`FLOAT_CLUSTER_THIN_PROSE`）、纯正文 25 至 30 页计量（`body_pages` 与 `BODY_PAGES_SHORT`）、六维显隐性约束对照表及物理单调性与全分支覆盖核验、出版级 3D 绘图工具集（`setup_cumcm_3d_ax`、`plot_3d_surface_with_contours`、`plot_3d_curve_with_droplines`、`annotate_3d_detail`、`add_3d_zoom_inset`、`Axes3D` 边距防裁与 `CALLOUT_OVER_3D_LABEL` 及 `ARROW_OVER_3D_LABEL` 碰撞检测）；
+  4. 独立对抗阶段 6.5 启用后的 Wave 4 至 Wave 7 共 13 篇全五题型首轮达标率达 **`9/13 (69.2%)`**（均分 **`87.55`**），最新迭代 6 至 9（Wave 5 至 Wave 7 共 8 篇）达 **`6/8 (75.0%)`**、均分 **`88.90`**、真实 Word 可交率 **`8/8 (100.0%)`**；终态质量验证：`scripts/test_auditors_negative.py` 全绿通过 **`238/238 PASSED`**，子 Skill 与母体 `audit_skill_purity.py` 均达成 **`Errors: 0 | Warnings: 0`**，`SKILL.md` 严格控制在 5,975 / 6,000 字符内。

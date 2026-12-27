@@ -15,10 +15,13 @@
 | **D 题** | `demo_D_global_zoom_gantt.*` | 全局安排加赤陶虚线局部放大时频甘特图 | `plot_global_zoom_gantt()` |
 | **D 题** | `demo_D_bound_convergence.*` | 水平逐步收紧上界条形图加末三步上下界收敛折线双联图（零标签截断） | `plot_bound_convergence()` |
 | **E 题** | `demo_E_eval_quadrant.*` | 业务四象限分级散点图 + 核心评价指标组合权重条形图 | `plot_eval_quadrant_and_weights()` |
+| **通用 3D 响应曲面** | `demo_3d_surface_callouts.*` | 浅灰透明三背板 + 柔光 3D 曲面与底面等高线投影 + 精准 `proj3d` 引线落线 + 2D 局部放大插图 | `setup_cumcm_3d_ax()` + `plot_3d_surface_with_contours()` + `annotate_3d_detail()` + `add_3d_zoom_inset()` |
+| **通用 3D 轨迹与前沿** | `demo_3d_geometry_inset.*` | 三维帕累托曲线与可行点云 + 底面阴影与垂直落线 + 膝点精准标注与 2D 权衡放大窗 | `setup_cumcm_3d_ax()` + `plot_3d_curve_with_droplines()` + `annotate_3d_detail()` + `add_3d_zoom_inset()` |
 | **通用场景具象化** | `demo_scene_trajectory.*` | 参照 `mplbasketball` 学术排版与 FIBA 28m×15m 标准场线、渐隐时序轨迹及开源矢量轮廓（`mdi:run-fast`、`mdi:basketball`） | `add_scene_context()` + `draw_entity_marker()` + `cumcm_icon_kit.py` |
 
-## 二、内嵌成套开源矢量图标的现代扁平示意图交付包
+## 二、国赛默认黑白逻辑流程图与矢量示意图交付包
 
+- `demo_flowchart_mono_logic.*`（主推默认样式，同步提供 `editable\demo_flowchart_mono_logic.{svg,pptx,drawio}`）：消色差黑白学术逻辑流程图，规范采用圆角起止框、平行四边形输入输出框、圆柱参数数据库、双菱形判断框（独立顶点引出并标注“是”“否”）及单点深墨蓝核心求解框；
 - `demo_roadmap/final/`：`fig_roadmap_demo.pdf`（矢量直插 XeLaTeX）、`fig_roadmap_demo.png`（600 DPI 彩稿，采用无衬线现代字体 + 60-30-10 浅灰轨道 + 同套 MIT `tabler` 统一线宽矢量图标）、`fig_roadmap_demo_gray.png`（黑白去色检视图）、`fig_roadmap_demo_masked.png`（遮字检视图：遮掉全部文字后仍可从雷达、交集圆、搜索路径与凸包图标辨识空间定位与覆盖递进关系）；
 - `demo_roadmap/editable/`：`fig_roadmap_demo.pptx`（原生形状与完整箭标双页可拆卸工作台）、`fig_roadmap_demo.drawio`（保留折线拐点自动跟随源文件）、`fig_roadmap_demo.svg`（组件分组矢量图）。
 - `assets/icons/`：通过 `scripts/cumcm_icon_kit.py` 联网缓存的开源免版权 SVG 图标库与 `manifest.json` 授权溯源清单。

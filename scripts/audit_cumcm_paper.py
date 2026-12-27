@@ -997,6 +997,377 @@ def audit_appendix_files(clean: str, tex_dir: str):
     return errors
 
 
+def _strip_balanced_text_cmds(math_str: str) -> str:
+    """Remove \\text{...}, \\mbox{...}, \\textrm{...}, \\textbf{...}, \\label{...}, \\tag{...} with balanced braces."""
+    pat = re.compile(r"\\(?:text|mbox|textrm|textbf|label|tag)(?![A-Za-z])\s*\{")
+    out = []
+    pos = 0
+    while True:
+        m = pat.search(math_str, pos)
+        if not m:
+            out.append(math_str[pos:])
+            break
+        out.append(math_str[pos:m.start()])
+        depth = 0
+        cur = m.end() - 1
+        while cur < len(math_str):
+            ch = math_str[cur]
+            if ch == "{" and (cur == 0 or math_str[cur - 1] != "\\"):
+                depth += 1
+            elif ch == "}" and (cur == 0 or math_str[cur - 1] != "\\"):
+                depth -= 1
+                if depth == 0:
+                    cur += 1
+                    break
+            cur += 1
+        out.append(" ")
+        pos = cur
+    return "".join(out)
+
+
+def _mask_braced_equation_systems(block: str) -> str:
+    """Remove \\begin{cases}...\\end{cases} and \\left\\{...\\right. blocks; unwrap unbraced aligned/split."""
+    skip_envs = {
+        "cases", "dcases", "rcases", "numcases", "subnumcases",
+        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix",
+    }
+    unwrap_envs = {"aligned", "alignedat", "split", "gathered"}
+
+    # Pass 1: mask skip_envs and unwrap unbraced aligned/split tags (tracking depth)
+    out = []
+    i = 0
+    n = len(block)
+    skip_depth = 0
+    left_stack = []  # stack of (is_lbrace, out_start_idx)
+
+    while i < n:
+        if block.startswith(r"\begin{", i) and (i == 0 or block[i - 1] != "\\"):
+            env_m = re.match(r"\\begin\{([^}]+)\}", block[i:])
+            if env_m:
+                env_name = env_m.group(1).strip()
+                j = i + env_m.end()
+                if env_name in skip_envs:
+                    skip_depth += 1
+                    i = j
+                    continue
+                if skip_depth == 0 and env_name in unwrap_envs:
+                    # Skip optional [t]/[b]/[c] or {n} arg
+                    while j < n and block[j] in " \t":
+                        j += 1
+                    if j < n and block[j] == "[":
+                        k = block.find("]", j)
+                        if k != -1:
+                            j = k + 1
+                    if env_name == "alignedat" and j < n and block[j] == "{":
+                        k = block.find("}", j)
+                        if k != -1:
+                            j = k + 1
+                    out.append(" ")
+                    i = j
+                    continue
+        if block.startswith(r"\end{", i) and (i == 0 or block[i - 1] != "\\"):
+            env_m = re.match(r"\\end\{([^}]+)\}", block[i:])
+            if env_m:
+                env_name = env_m.group(1).strip()
+                j = i + env_m.end()
+                if env_name in skip_envs:
+                    skip_depth = max(0, skip_depth - 1)
+                    out.append(" ")
+                    i = j
+                    continue
+                if skip_depth == 0 and env_name in unwrap_envs:
+                    out.append(" ")
+                    i = j
+                    continue
+
+        if skip_depth > 0:
+            i += 1
+            continue
+
+        # Track \left ... \right to mask \left\{ ... \right. (left-braced equation system)
+        if re.match(r"\\left(?![A-Za-z])", block[i:]) and (i == 0 or block[i - 1] != "\\"):
+            j = i + 5
+            while j < n and block[j] in " \t\r\n":
+                j += 1
+            is_lb = False
+            if block.startswith(r"\{", j):
+                is_lb = True
+                tok_end = j + 2
+            elif re.match(r"\\lbrace(?![A-Za-z])", block[j:]):
+                is_lb = True
+                tok_end = j + 7
+            else:
+                tok_end = j + 1 if j < n else j
+            left_stack.append((is_lb, len(out)))
+            out.append(block[i:tok_end])
+            i = tok_end
+            continue
+
+        if re.match(r"\\right(?![A-Za-z])", block[i:]) and (i == 0 or block[i - 1] != "\\"):
+            j = i + 6
+            while j < n and block[j] in " \t\r\n":
+                j += 1
+            is_dot = (j < n and block[j] == ".")
+            if block.startswith(r"\}", j):
+                tok_end = j + 2
+            elif re.match(r"\\rbrace(?![A-Za-z])", block[j:]):
+                tok_end = j + 7
+            else:
+                tok_end = j + 1 if j < n else j
+            if left_stack:
+                was_lb, start_out_idx = left_stack.pop()
+                if was_lb and is_dot:
+                    del out[start_out_idx:]
+                    out.append(" ")
+                    i = tok_end
+                    continue
+            out.append(block[i:tok_end])
+            i = tok_end
+            continue
+
+        out.append(block[i])
+        i += 1
+
+    return "".join(out)
+
+
+def _split_top_level_math_lines(block: str):
+    """Split a display math block into lines on top-level \\\\ (ignoring \\\\ inside braces)."""
+    lines = []
+    buf = []
+    brace_d = 0
+    i = 0
+    n = len(block)
+    while i < n:
+        ch = block[i]
+        esc = (i > 0 and block[i - 1] == "\\")
+        if ch == "{" and not esc:
+            brace_d += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "}" and not esc:
+            brace_d = max(0, brace_d - 1)
+            buf.append(ch)
+            i += 1
+            continue
+        if brace_d == 0 and block.startswith(r"\\", i) and not esc:
+            i += 2
+            if i < n and block[i] == "*":
+                i += 1
+            j = i
+            while j < n and block[j] in " \t":
+                j += 1
+            if j < n and block[j] == "[":
+                k = block.find("]", j)
+                if k != -1:
+                    i = k + 1
+            lines.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        lines.append("".join(buf))
+    return lines
+
+
+def _split_top_level_commas_math(line: str):
+    """Split a math line on top-level commas (outside braces/parens/brackets/\\left...\\right)."""
+    parts = []
+    buf = []
+    brace_d = paren_d = brack_d = esc_brace_d = left_d = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        esc = (i > 0 and line[i - 1] == "\\")
+        if re.match(r"\\left(?![A-Za-z])", line[i:]) and not esc:
+            left_d += 1
+            buf.append(r"\left")
+            i += 5
+            continue
+        if re.match(r"\\right(?![A-Za-z])", line[i:]) and not esc:
+            left_d = max(0, left_d - 1)
+            buf.append(r"\right")
+            i += 6
+            continue
+        if line.startswith(r"\{", i) and not esc:
+            esc_brace_d += 1
+            buf.append(r"\{")
+            i += 2
+            continue
+        if line.startswith(r"\}", i) and not esc:
+            esc_brace_d = max(0, esc_brace_d - 1)
+            buf.append(r"\}")
+            i += 2
+            continue
+        ch = line[i]
+        if not esc:
+            if ch == "{":
+                brace_d += 1
+            elif ch == "}":
+                brace_d = max(0, brace_d - 1)
+            elif ch == "(":
+                paren_d += 1
+            elif ch == ")":
+                paren_d = max(0, paren_d - 1)
+            elif ch == "[":
+                brack_d += 1
+            elif ch == "]":
+                brack_d = max(0, brack_d - 1)
+            elif ch in (",", "，") and (brace_d == paren_d == brack_d == esc_brace_d == left_d == 0):
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+    return parts
+
+
+def _split_first_top_level_relation(frag: str):
+    """Return (lhs, rhs) split at the first top-level relational operator, or None if none."""
+    rel_cmd_re = re.compile(r"\\(?:leq|geq|leqslant|geqslant|le|ge|approx|equiv)(?![A-Za-z])")
+    brace_d = paren_d = brack_d = esc_brace_d = left_d = 0
+    i = 0
+    n = len(frag)
+    while i < n:
+        esc = (i > 0 and frag[i - 1] == "\\")
+        if re.match(r"\\left(?![A-Za-z])", frag[i:]) and not esc:
+            left_d += 1
+            i += 5
+            continue
+        if re.match(r"\\right(?![A-Za-z])", frag[i:]) and not esc:
+            left_d = max(0, left_d - 1)
+            i += 6
+            continue
+        if frag.startswith(r"\{", i) and not esc:
+            esc_brace_d += 1
+            i += 2
+            continue
+        if frag.startswith(r"\}", i) and not esc:
+            esc_brace_d = max(0, esc_brace_d - 1)
+            i += 2
+            continue
+        ch = frag[i]
+        if not esc:
+            if ch == "{":
+                brace_d += 1
+                i += 1
+                continue
+            if ch == "}":
+                brace_d = max(0, brace_d - 1)
+                i += 1
+                continue
+            if ch == "(":
+                paren_d += 1
+                i += 1
+                continue
+            if ch == ")":
+                paren_d = max(0, paren_d - 1)
+                i += 1
+                continue
+            if ch == "[":
+                brack_d += 1
+                i += 1
+                continue
+            if ch == "]":
+                brack_d = max(0, brack_d - 1)
+                i += 1
+                continue
+            if brace_d == paren_d == brack_d == esc_brace_d == left_d == 0:
+                if ch in ("=", "<", ">"):
+                    return frag[:i].strip(), frag[i + 1:].strip()
+                m_rel = rel_cmd_re.match(frag, i)
+                if m_rel:
+                    return frag[:i].strip(), frag[m_rel.end():].strip()
+        i += 1
+    return None
+
+
+def _side_has_expr_structure(side: str) -> bool:
+    """Return True if an equation side contains arithmetic, calculus, or function structure."""
+    s = side.strip()
+    if not s:
+        return False
+    # Pure optionally signed number -> constant, not expression structure
+    if re.fullmatch(r"[+-]?\s*\d+(?:\.\d+)?", s):
+        return False
+    # Calculus / algebraic / function constructs
+    if re.search(
+        r"\\(?:frac|dfrac|tfrac|sum|prod|int|iint|iiint|oint|partial|dot|ddot|nabla|sqrt|times|cdot|sin|cos|tan|exp|ln|log|max|min)(?![A-Za-z])",
+        s,
+    ):
+        return True
+    if any(ch in s for ch in ("*", "/", "^", "(")):
+        return True
+    # Strip braced subscripts before checking +/- so index shifts like a_{i-1} = 0 are not misclassified
+    s_no_sub = re.sub(r"_\{(?:[^{}]|\{[^{}]*\})*\}", "", s).strip()
+    if re.fullmatch(r"[+-]?\s*\d+(?:\.\d+)?", s_no_sub):
+        return False
+    # Any '+' (except lone leading unary '+') or binary '-' (after position 0)
+    if "+" in s_no_sub.lstrip("+"):
+        return True
+    if "-" in s_no_sub[1:]:
+        return True
+    return False
+
+
+def audit_comma_packed_equations(main_part: str):
+    """Warn when a non-braced display-math line packs >= 2 substantive equations separated by commas."""
+    warnings = []
+    src = re.sub(
+        r"\\begin\{(?:lstlisting|verbatim)\}(?:\[[^\]]*\])?[\s\S]*?\\end\{(?:lstlisting|verbatim)\}",
+        " ",
+        main_part,
+    )
+    disp_blocks = []
+    for env in ("equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*"):
+        for m in re.finditer(rf"\\begin\{{{re.escape(env)}\}}([\s\S]*?)\\end\{{{re.escape(env)}\}}", src):
+            disp_blocks.append(m.group(1))
+    for m in re.finditer(r"\\\[([\s\S]*?)\\\]", src):
+        disp_blocks.append(m.group(1))
+    for m in re.finditer(r"\$\$([\s\S]*?)\$\$", src):
+        disp_blocks.append(m.group(1))
+
+    packed_hits = []
+    for blk in disp_blocks:
+        unbraced = _mask_braced_equation_systems(blk)
+        for raw_ln in _split_top_level_math_lines(unbraced):
+            ln = _strip_balanced_text_cmds(raw_ln)
+            ln = re.sub(r"\\(?:qquad|quad|nonumber|notag|displaystyle|textstyle)\b", " ", ln)
+            ln = re.sub(r"\\[,;:! ]", " ", ln)
+            ln = re.sub(r"(?<!\\)&", " ", ln)
+            ln = re.sub(r"\s+", " ", ln).strip()
+            if not ln or ("," not in ln and "，" not in ln):
+                continue
+            frags = _split_top_level_commas_math(ln)
+            substantive = 0
+            for frag in frags:
+                f = frag.strip()
+                if not f:
+                    continue
+                rel_split = _split_first_top_level_relation(f)
+                if rel_split is None:
+                    continue
+                lhs, rhs = rel_split
+                if not lhs or not rhs:
+                    continue
+                if _side_has_expr_structure(lhs) or _side_has_expr_structure(rhs):
+                    substantive += 1
+            if substantive >= 2:
+                packed_hits.append(ln[:60])
+
+    if packed_hits:
+        warnings.append(
+            f"EQ_COMMA_PACKED: {len(packed_hits)} non-braced display-math line(s) pack >= 2 substantive equations "
+            f"separated by commas (wrap coupled equations in \\left\\{{\\begin{{aligned}}...\\end{{aligned}}\\right. "
+            f"or \\begin{{cases}}...\\end{{cases}}): {packed_hits[:4]}"
+        )
+    return warnings
+
+
 def audit_equations_and_appendix(clean: str, raw_expanded: str = ""):
     """Check numbered equation label/citation consistency and appendix code compliance."""
     errors, warnings = [], []
@@ -1029,6 +1400,9 @@ def audit_equations_and_appendix(clean: str, raw_expanded: str = ""):
         warnings.append(
             f"ORPHAN_EQ: {len(orphan_eq_labels)} numbered equation label(s) never cited via \\eqref/\\ref/\\cref: {orphan_eq_labels[:5]}"
         )
+
+    # 1b. Comma-packed multi-equation line check (outside \begin{cases} and \left\{...\right.)
+    warnings.extend(audit_comma_packed_equations(main_part))
 
     # 2. Appendix & code listing compliance (use raw_expanded so MATLAB '%' comments inside lstlisting are preserved)
     src_for_code = raw_expanded or clean
@@ -1300,6 +1674,165 @@ def audit_symbols_bidirectional(body_only: str):
         errors.append(f"SYM_MISSING: High-frequency equation symbol(s) absent from Symbol Table: {missing[:6]}")
 
     return errors, warnings
+
+
+def _clean_notation_hdr_cell(cell: str) -> str:
+    """Normalize a LaTeX table header cell to plain text for symbol-table layout auditing."""
+    s = re.sub(
+        r"\\(?:topbookrule|midbookrule|botbookrule|toprule|midrule|bottomrule|hline|"
+        r"cmidrule(?:\([^)]*\))?\{[^}]*\}|cline\{[^}]*\}|"
+        r"endfirsthead|endhead|endfoot|endlastfoot)(?:\[[^\]]*\])?",
+        " ",
+        cell,
+    )
+    for _ in range(3):
+        s = re.sub(r"\\multicolumn\{[^}]*\}\{[^}]*\}\{([^{}]*)\}", r"\1", s)
+        s = re.sub(r"\\(?:textbf|text|mathrm|thead|makecell|emph|mathbf|centering)\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\[A-Za-z]+\*?", " ", s)
+    s = re.sub(r"[\s${}]", "", s)
+    return s
+
+
+def _iter_tabular_envs_balanced(text: str, start: int = 0, end: int = -1):
+    """Yield (match_start, match_end, env_name, inner_body) for tabular/tabularx/tabular*/longtable with balanced spec args."""
+    if end < 0:
+        end = len(text)
+    begin_re = re.compile(r"\\begin\{(tabularx|tabular\*|tabular|longtable)\}")
+    pos = start
+    while pos < end:
+        m = begin_re.search(text, pos, end)
+        if not m:
+            break
+        env = m.group(1)
+        cur = m.end()
+
+        def _skip_ws_opt(idx: int) -> int:
+            while idx < end and text[idx] in " \t\r\n":
+                idx += 1
+            while idx < end and text[idx] == "[":
+                d = 0
+                while idx < end:
+                    if text[idx] == "[" and (idx == 0 or text[idx - 1] != "\\"):
+                        d += 1
+                    elif text[idx] == "]" and (idx == 0 or text[idx - 1] != "\\"):
+                        d -= 1
+                        if d == 0:
+                            idx += 1
+                            break
+                    idx += 1
+                while idx < end and text[idx] in " \t\r\n":
+                    idx += 1
+            return idx
+
+        def _skip_braced(idx: int) -> int:
+            if idx >= end or text[idx] != "{":
+                return idx
+            d = 0
+            while idx < end:
+                if text[idx] == "{" and (idx == 0 or text[idx - 1] != "\\"):
+                    d += 1
+                elif text[idx] == "}" and (idx == 0 or text[idx - 1] != "\\"):
+                    d -= 1
+                    if d == 0:
+                        return idx + 1
+                idx += 1
+            return idx
+
+        cur = _skip_ws_opt(cur)
+        # tabularx and tabular* take {width} before optional [pos] and {col_spec}
+        if env in ("tabularx", "tabular*"):
+            cur = _skip_braced(cur)
+            cur = _skip_ws_opt(cur)
+        # All 4 environments take balanced {col_spec}
+        cur = _skip_braced(cur)
+
+        end_tok = rf"\end{{{env}}}"
+        end_idx = text.find(end_tok, cur, end)
+        if end_idx == -1:
+            pos = m.end()
+            continue
+        yield (m.start(), end_idx + len(end_tok), env, text[cur:end_idx])
+        pos = end_idx + len(end_tok)
+
+
+def audit_notation_table_layout(body_only: str):
+    """Block dual-column cramped symbol tables (e.g. 4-col or 6-col repeated '符号' headers)."""
+    errors = []
+    # 1. Collect section spans whose title contains '符号'
+    sym_sec_spans = []
+    sec_iter = list(re.finditer(r"\\section\*?\{([^}]+)\}", body_only))
+    for idx, sm in enumerate(sec_iter):
+        if "符号" in sm.group(1):
+            st = sm.end()
+            en = sec_iter[idx + 1].start() if idx + 1 < len(sec_iter) else len(body_only)
+            sym_sec_spans.append((st, en, sm.group(1).strip()))
+
+    notation_cap_re = re.compile(r"(?:符号说明|主要符号|常用符号|符号定义|核心符号|符号表|变量符号)")
+
+    candidates = []  # list of (start, end, env, inner, desc)
+    seen_spans = set()
+
+    # Tables inside any '符号' section
+    for st, en, sname in sym_sec_spans:
+        for t_st, t_en, env, inner in _iter_tabular_envs_balanced(body_only, st, en):
+            sp = (t_st, t_en)
+            if sp not in seen_spans:
+                seen_spans.add(sp)
+                candidates.append((t_st, t_en, env, inner, f"section '{sname}'"))
+
+    # Standalone table/longtable anywhere in body whose caption denotes a symbol table
+    for bm in re.finditer(r"\\begin\{table\*?\}([\s\S]*?)\\end\{table\*?\}", body_only):
+        cap_m = re.search(r"\\caption\{([^}]+)\}", bm.group(1))
+        if not cap_m or not notation_cap_re.search(cap_m.group(1)):
+            continue
+        cap_s = cap_m.group(1).strip()[:24]
+        for t_st, t_en, env, inner in _iter_tabular_envs_balanced(body_only, bm.start(), bm.end()):
+            sp = (t_st, t_en)
+            if sp not in seen_spans:
+                seen_spans.add(sp)
+                candidates.append((t_st, t_en, env, inner, f"caption '{cap_s}'"))
+
+    for t_st, t_en, env, inner in _iter_tabular_envs_balanced(body_only, 0, len(body_only)):
+        if env != "longtable":
+            continue
+        cap_m = re.search(r"\\caption\{([^}]+)\}", inner)
+        if not cap_m or not notation_cap_re.search(cap_m.group(1)):
+            continue
+        sp = (t_st, t_en)
+        if sp not in seen_spans:
+            seen_spans.add(sp)
+            candidates.append((t_st, t_en, "longtable", inner, f"caption '{cap_m.group(1).strip()[:24]}'"))
+
+    for _, _, env, inner, desc in candidates:
+        hdr_zone = inner.split(r"\endfirsthead", 1)[0] if env == "longtable" and r"\endfirsthead" in inner else inner
+        # Isolate header section strictly BEFORE first \midrule / \midbookrule (or second \hline)
+        if re.search(r"\\(?:midrule|midbookrule)\b", hdr_zone):
+            hdr_zone = re.split(r"\\(?:midrule|midbookrule)\b", hdr_zone, maxsplit=1)[0]
+        else:
+            amp_idx = hdr_zone.find("&")
+            if amp_idx != -1:
+                hl_m = re.search(r"\\hline\b", hdr_zone[amp_idx:])
+                if hl_m:
+                    hdr_zone = hdr_zone[:amp_idx + hl_m.start()]
+        raw_rows = re.split(r"\\\\(?:\[[^\]]*\])?", hdr_zone)
+        hdr_rows = [rr for rr in raw_rows if "&" in rr][:2]
+        for hr in hdr_rows:
+            cells = [_clean_notation_hdr_cell(c) for c in re.split(r"(?<!\\)&", hr)]
+            if len(cells) < 4:
+                continue
+            sym_hdr_hits = sum(
+                1
+                for c in cells
+                if "符号" in c and not any(ex in c for ex in ("含义", "说明", "解释", "意义", "定义", "描述"))
+            )
+            if sym_hdr_hits >= 2:
+                errors.append(
+                    f"NOTATION_DUAL_COL_CRAMPED: Symbol table ({desc}) repeats '符号' header {sym_hdr_hits} times "
+                    f"across {len(cells)} columns (cramped dual-column layout); switch to a single-column 3-column "
+                    f"booktabs table (符号 | 含义说明 | 单位; use longtable if spanning pages)."
+                )
+                break
+    return errors
 
 
 def audit_latex_tables(clean_tex: str):
@@ -2298,10 +2831,11 @@ def audit_tex(
         if eval_chars > 1050:
             warnings.append(f"EVAL_BLOAT: Evaluation & Promotion has {eval_chars} CJK chars (> 1050; empirical range 350-950).")
 
-    # 5. Bidirectional Symbol Table <-> Equations audit
+    # 5. Bidirectional Symbol Table <-> Equations audit & single-column notation layout gate
     se, sw = audit_symbols_bidirectional(body_only)
     errors.extend(se)
     warnings.extend(sw)
+    errors.extend(audit_notation_table_layout(body_only))
 
     # 6. Tables
     te, tw, tcnt = audit_latex_tables(clean)
@@ -2311,9 +2845,22 @@ def audit_tex(
 
     # 7. Figures, Caption lengths, Sources & Editable Pairing
     main_no_app = re.split(r"\\begin\{thebibliography\}|\\appendix\b|\\begin\{appendices\}", clean)[0]
+    float_pat = re.compile(r"\\begin\{(figure\*?|table\*?|longtable)\}([\s\S]*?)\\end\{\1\}")
+    float_spans = []
+    last_end = -1
+    for fidx, fm in enumerate(float_pat.finditer(main_no_app), start=1):
+        if fm.start() < last_end:
+            continue
+        last_end = fm.end()
+        env_base = fm.group(1).rstrip("*")
+        lb_m = re.search(r"\\label\{([^}]+)\}", fm.group(2))
+        lbl = lb_m.group(1).strip() if lb_m else f"{env_base}#{fidx}"
+        float_spans.append((fm.start(), fm.end(), env_base, lbl))
+
     adj_floats = []
-    for fm in re.finditer(r"\\end\{(figure|table)\*?\}([\s\S]*?)\\begin\{(figure|table)\*?\}", main_no_app):
-        between = fm.group(2)
+    thin_prose_floats = []
+    for prev_f, next_f in zip(float_spans, float_spans[1:]):
+        between = main_no_app[prev_f[1]:next_f[0]]
         between_prose = re.sub(r"\\(?:section|subsection|subsubsection|paragraph)\*?\{[^}]*\}", " ", between)
         between_prose = re.sub(
             r"\\(?:FloatBarrier|clearpage|newpage|pagebreak|noindent|par|medskip|bigskip|smallskip)\b",
@@ -2322,12 +2869,21 @@ def audit_tex(
         )
         between_prose = re.sub(r"\\(?:vspace|hspace)\*?\{[^}]*\}", " ", between_prose)
         between_prose = strip_math_and_commands(between_prose)
-        if len(re.findall(r"[\u4e00-\u9fff]", between_prose)) < 6:
-            adj_floats.append(f"{fm.group(1)}->{fm.group(3)}")
+        n_cjk_between = len(re.findall(r"[\u4e00-\u9fff]", between_prose))
+        pair_tag = f"{prev_f[3]}->{next_f[3]}({n_cjk_between}字)"
+        if n_cjk_between < 15:
+            adj_floats.append(pair_tag)
+        elif n_cjk_between < 80:
+            thin_prose_floats.append(pair_tag)
     if adj_floats:
         warnings.append(
             f"ADJACENT_FLOATS_NO_TEXT: {len(adj_floats)} adjacent float pair(s) lack intervening analytical prose "
-            f"({adj_floats[:5]}; insert transition text between consecutive figures/tables)."
+            f"(< 15 CJK chars: {adj_floats[:5]}; insert transition text between consecutive figures/tables)."
+        )
+    if thin_prose_floats:
+        warnings.append(
+            f"FLOAT_CLUSTER_THIN_PROSE: {len(thin_prose_floats)} adjacent float pair(s) have thin intervening prose "
+            f"(15-79 CJK chars; add substantive quantitative analysis between floats): {thin_prose_floats[:5]}"
         )
 
     fig_blocks = re.findall(r"\\begin\{figure\*?\}([\s\S]*?)\\end\{figure\*?\}", clean)
@@ -2420,10 +2976,10 @@ def audit_pdf(pdf_path: str):
     errors, warnings, stats = [], [], {}
     doc = pymupdf.open(pdf_path)
     stats["pages"] = len(doc)
-    if len(doc) > 35:
-        errors.append(f"PDF_PAGE_OVER: Paper has {len(doc)} pages (> 35 hard ceiling).")
-    elif len(doc) > 31:
-        warnings.append(f"PAGE_OVER: Paper has {len(doc)} pages (> 31 reference ceiling).")
+    if len(doc) > 42:
+        errors.append(f"PDF_PAGE_OVER: Paper has {len(doc)} pages (> 42 hard ceiling).")
+    elif len(doc) > 38:
+        warnings.append(f"PAGE_OVER: Paper has {len(doc)} pages (> 38 reference ceiling).")
     p1_txt = doc[0].get_text("text") if len(doc) > 0 else ""
     p1_cjk = len(re.findall(r"[\u4e00-\u9fff]", p1_txt))
     stats["p1_cjk"] = p1_cjk
@@ -2438,6 +2994,14 @@ def audit_pdf(pdf_path: str):
     undef_pages, tofu_pages, sparse_pages, half_blank_pages, commit_pages = [], [], [], [], []
     bottom_overflow_pages, narrow_wrap_pages, mid_sparse_pages = [], [], []
     sparse_tail = False
+    ref_page = None
+    ref_y0 = 0.0
+    ref_pg_h = 842.0
+    app_page = None
+    app_y0 = 0.0
+    app_pg_h = 842.0
+    ref_hdr_re = re.compile(r"^(?:[一二三四五六七八九十\d]+[、.．]?)?(?:参考文献|References?)[：:]?$", re.I)
+    app_hdr_re = re.compile(r"^(?:附\s*录(?:\s*[A-Z\d一二三四五六七八九十：:\-—].*)?|Appendix(?:\s*[A-Z\d:.\-].*)?)$", re.I)
     for idx, pg in enumerate(doc, start=1):
         t = pg.get_text("text")
         t_nospace = re.sub(r"\s+", "", t)
@@ -2495,6 +3059,25 @@ def audit_pdf(pdf_path: str):
         img_bboxes = [im.get("bbox") for im in img_infos if im.get("bbox")]
         narrow_lines = []
         pg_dict = pg.get_text("dict")
+        if idx >= 2 and (ref_page is None or app_page is None):
+            for blk_d in pg_dict.get("blocks", []):
+                if blk_d.get("type") != 0:
+                    continue
+                for ln in blk_d.get("lines", []):
+                    ltxt = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
+                    if not ltxt:
+                        continue
+                    lclean = re.sub(r"\s+", "", ltxt)
+                    bb_h = ln.get("bbox")
+                    ly0 = float(bb_h[1]) if bb_h else 0.0
+                    if ref_page is None and ref_hdr_re.fullmatch(lclean):
+                        ref_page = idx
+                        ref_y0 = ly0
+                        ref_pg_h = pg_h
+                    if app_page is None and len(lclean) <= 28 and app_hdr_re.match(ltxt):
+                        app_page = idx
+                        app_y0 = ly0
+                        app_pg_h = pg_h
         for blk_d in pg_dict.get("blocks", []):
             if blk_d.get("type") != 0:
                 continue
@@ -2645,6 +3228,20 @@ def audit_pdf(pdf_path: str):
             f"PDF_MID_SPARSE_PAGE: Intermediate page(s) have <35% effective vertical content fill "
             f"(typical of sparse float-only pages; adjust float placement/sizing): {mid_sparse_pages[:6]}"
         )
+    if ref_page is not None:
+        body_pages = (ref_page - 1) if (ref_y0 > 0.35 * ref_pg_h) else (ref_page - 2)
+    elif app_page is not None:
+        body_pages = (app_page - 1) if (app_y0 > 0.35 * app_pg_h) else (app_page - 2)
+    else:
+        body_pages = max(0, len(doc) - 1)
+    body_pages = max(0, body_pages)
+    stats["body_pages"] = body_pages
+    if ref_page is not None:
+        stats["ref_page"] = ref_page
+    if len(doc) >= 10 and body_pages < 24:
+        warnings.append(
+            f"BODY_PAGES_SHORT: Pure body has only {body_pages} pages (< 24; target 25-30 pure body pages excluding Page 1 abstract, references, and appendices)."
+        )
     doc.close()
     return errors, warnings, stats
 
@@ -2714,7 +3311,7 @@ def main():
 
     print("============================================================")
     print(f"CUMCM AUDIT REPORT: {os.path.basename(args.tex)}")
-    print(f"Stats: pages={stats.get('pages','?')} | p1_cjk={stats.get('p1_cjk','?')} | CJK={stats.get('cjk_chars',0)} | "
+    print(f"Stats: pages={stats.get('pages','?')} | body_pages={stats.get('body_pages','?')} | p1_cjk={stats.get('p1_cjk','?')} | CJK={stats.get('cjk_chars',0)} | "
           f"figs={stats.get('figure_count',0)} | tabs={stats.get('table_count',0)} | refs={stats.get('bib_count',0)}")
     print("============================================================")
     print(f"ERRORS ({len(errs)}):")

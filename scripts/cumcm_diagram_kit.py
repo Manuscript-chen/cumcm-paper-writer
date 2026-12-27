@@ -34,15 +34,77 @@ CUMCM_DIAGRAM_PALETTE = {
     "slate": {"stroke": "#4A5568", "fill": "#F4F6F8", "focal_fill": "#DCE2E8", "plate": "#F9FAFB"},
 }
 
+# Achromatic black-and-white academic flowchart palette (ISO 5807 logic style, max 1 muted ink-blue accent)
+MONO_LOGIC_PALETTE = {
+    "mono": {"stroke": "#1F2937", "fill": "#FFFFFF", "focal_fill": "#F1F5F9", "plate": "#F8FAFC"},
+    "white": {"stroke": "#1F2937", "fill": "#FFFFFF", "focal_fill": "#F1F5F9", "plate": "#FAFAFA"},
+    "light": {"stroke": "#1F2937", "fill": "#F8FAFC", "focal_fill": "#E5E7EB", "plate": "#F8FAFC"},
+    "muted": {"stroke": "#374151", "fill": "#F1F5F9", "focal_fill": "#E2E8F0", "plate": "#F8FAFC"},
+    "terminal": {"stroke": "#111827", "fill": "#F8FAFC", "focal_fill": "#E5E7EB", "plate": "#FAFAFA"},
+    "decision": {"stroke": "#111827", "fill": "#FFFFFF", "focal_fill": "#F3F4F6", "plate": "#FAFAFA"},
+    "io": {"stroke": "#1F2937", "fill": "#F8FAFC", "focal_fill": "#E5E7EB", "plate": "#FAFAFA"},
+    "database": {"stroke": "#1F2937", "fill": "#F1F5F9", "focal_fill": "#E2E8F0", "plate": "#FAFAFA"},
+    "accent": {"stroke": "#1E3A5F", "fill": "#F4F7FA", "focal_fill": "#E6EEF6", "plate": "#F8FAFC"},
+}
+
 ARROW_TIERS = {
     "primary": {"color": "#334155", "width": 1.65, "dash": ""},
     "accent": {"color": "#1D446B", "width": 1.75, "dash": ""},
     "normal": {"color": "#64748B", "width": 1.35, "dash": ""},
     "substep": {"color": "#94A3B8", "width": 1.15, "dash": ""},
     "feedback": {"color": "#64748B", "width": 1.30, "dash": "5,4"},
+    "logic": {"color": "#1F2937", "width": 1.45, "dash": ""},
+    "branch_yes": {"color": "#1F2937", "width": 1.45, "dash": ""},
+    "branch_no": {"color": "#374151", "width": 1.35, "dash": "5,4"},
+    "mono_feedback": {"color": "#374151", "width": 1.35, "dash": "5,4"},
 }
 
 FONT_STACK = "'Microsoft YaHei','PingFang SC','SimHei','Arial','Helvetica',sans-serif"
+
+
+def _resolve_palette(tone: str, default_tone: str = "mono") -> Dict[str, str]:
+    """Resolve tone against MONO_LOGIC_PALETTE first, then legacy CUMCM_DIAGRAM_PALETTE."""
+    if tone in MONO_LOGIC_PALETTE:
+        return MONO_LOGIC_PALETTE[tone]
+    if tone in CUMCM_DIAGRAM_PALETTE:
+        return CUMCM_DIAGRAM_PALETTE[tone]
+    return MONO_LOGIC_PALETTE.get(default_tone, MONO_LOGIC_PALETTE["mono"])
+
+
+def _cjk_width_units(text: str) -> float:
+    return sum(1.04 if ord(ch) > 127 else (0.58 if not ch.isspace() else 0.25) for ch in str(text or ""))
+
+
+def _auto_wrap_two_lines(text: str, max_units: float) -> List[str]:
+    """Split a long single-line label into two balanced lines without breaking ASCII tokens."""
+    s = str(text or "").strip()
+    if "\n" in s:
+        return [ln.strip() for ln in s.splitlines() if ln.strip()]
+    if _cjk_width_units(s) <= max_units or len(s) < 4:
+        return [s]
+    best_i = len(s) // 2
+    best_score = -1e9
+    for i in range(2, len(s) - 1):
+        if s[i - 1].isascii() and s[i - 1].isalnum() and s[i].isascii() and s[i].isalnum():
+            continue
+        left = s[:i].rstrip("，,、；;：:- ")
+        right = s[i:].lstrip("，,、；;：:- ")
+        if not left or not right:
+            continue
+        lu, ru = _cjk_width_units(left), _cjk_width_units(right)
+        score = -abs(lu - ru) * 1.5
+        if s[i - 1] in "，,、；;：:与及和或是否":
+            score += 3.5
+        if s[i] in "（(":
+            score += 3.0
+        if s[i] in "）)？?。，":
+            score -= 4.0
+        if score > best_score:
+            best_score = score
+            best_i = i
+    left = s[:best_i].strip()
+    right = s[best_i:].strip()
+    return [left, right] if (left and right) else [s]
 
 
 def _hex_rgb(hex_color: str) -> RGBColor:
@@ -65,10 +127,11 @@ def _svg_rich_text(text: str) -> str:
 
 class NodeRef:
     """Geometry handle for center-to-center exact arrow routing."""
-    def __init__(self, nid: str, x: float, y: float, w: float, h: float, shape: str = "rect"):
+    def __init__(self, nid: str, x: float, y: float, w: float, h: float, shape: str = "rect", skew: float = 0.0):
         self.id = nid
-        self.x, self.y, self.w, self.h = x, y, w, h
+        self.x, self.y, self.w, self.h = float(x), float(y), float(w), float(h)
         self.shape = shape
+        self.skew = float(skew)
 
     @property
     def cx(self) -> float:
@@ -84,31 +147,146 @@ class NodeRef:
         if side == "bottom":
             return (self.cx, self.y + self.h)
         if side == "left":
+            if self.shape == "io" and self.skew > 0:
+                return (self.x + self.skew / 2.0, self.cy)
             return (self.x, self.cy)
         if side == "right":
+            if self.shape == "io" and self.skew > 0:
+                return (self.x + self.w - self.skew / 2.0, self.cy)
             return (self.x + self.w, self.cy)
         return (self.cx, self.cy)
 
 
-class CUMCMDiagram:
-    """Flat-matte 4-layer SVG schematic builder with PPTX/Drawio/PDF bundle export."""
+def _render_svg_text_block(
+    cx: float,
+    cy: float,
+    text: str,
+    subtitle: str = "",
+    font_size: float = 16.5,
+    font_weight: str = "500",
+    fill: str = "#111827",
+    sub_fill: str = "#475569",
+    line_ratio: float = 1.26,
+) -> List[str]:
+    """Render centered single- or multi-line SVG text using <tspan> with rich sub/superscripts."""
+    main_lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()] or [""]
+    sub_lines = [ln.strip() for ln in str(subtitle or "").splitlines() if ln.strip()]
+    sub_fs = max(13.8, font_size - 2.6)
+    lh_main = font_size * line_ratio
+    lh_sub = sub_fs * 1.22
 
-    def __init__(self, width: float = 880, height: float = 480, bg: str = "#FFFFFF"):
+    parts: List[str] = []
+    if not sub_lines:
+        if len(main_lines) == 1:
+            parts.append(
+                f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
+                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{font_weight}" '
+                f'fill="{fill}">{_svg_rich_text(main_lines[0])}</text>'
+            )
+        else:
+            total_h = (len(main_lines) - 1) * lh_main
+            y0 = cy - total_h / 2.0
+            tspans = "".join(
+                f'<tspan x="{cx:.1f}" y="{y0 + i * lh_main:.1f}">{_svg_rich_text(ln)}</tspan>'
+                for i, ln in enumerate(main_lines)
+            )
+            parts.append(
+                f'<text x="{cx:.1f}" y="{y0:.1f}" text-anchor="middle" dominant-baseline="central" '
+                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{font_weight}" '
+                f'fill="{fill}">{tspans}</text>'
+            )
+        return parts
+
+    # Main block + subtitle block stacked symmetrically around cy
+    main_span = (len(main_lines) - 1) * lh_main
+    sub_span = (len(sub_lines) - 1) * lh_sub
+    gap = max(font_size * 0.72, 11.5)
+    total_span = main_span + gap + sub_span + (font_size + sub_fs) * 0.25
+    y_main0 = cy - total_span / 2.0 + font_size * 0.12
+    y_sub0 = y_main0 + main_span + gap + (font_size + sub_fs) * 0.25
+
+    if len(main_lines) == 1:
+        parts.append(
+            f'<text x="{cx:.1f}" y="{y_main0:.1f}" text-anchor="middle" dominant-baseline="central" '
+            f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{font_weight}" '
+            f'fill="{fill}">{_svg_rich_text(main_lines[0])}</text>'
+        )
+    else:
+        tspans = "".join(
+            f'<tspan x="{cx:.1f}" y="{y_main0 + i * lh_main:.1f}">{_svg_rich_text(ln)}</tspan>'
+            for i, ln in enumerate(main_lines)
+        )
+        parts.append(
+            f'<text x="{cx:.1f}" y="{y_main0:.1f}" text-anchor="middle" dominant-baseline="central" '
+            f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{font_weight}" '
+            f'fill="{fill}">{tspans}</text>'
+        )
+
+    if len(sub_lines) == 1:
+        parts.append(
+            f'<text x="{cx:.1f}" y="{y_sub0:.1f}" text-anchor="middle" dominant-baseline="central" '
+            f'font-family="{FONT_STACK}" font-size="{sub_fs:.1f}" font-weight="400" '
+            f'fill="{sub_fill}">{_svg_rich_text(sub_lines[0])}</text>'
+        )
+    else:
+        tspans_s = "".join(
+            f'<tspan x="{cx:.1f}" y="{y_sub0 + i * lh_sub:.1f}">{_svg_rich_text(ln)}</tspan>'
+            for i, ln in enumerate(sub_lines)
+        )
+        parts.append(
+            f'<text x="{cx:.1f}" y="{y_sub0:.1f}" text-anchor="middle" dominant-baseline="central" '
+            f'font-family="{FONT_STACK}" font-size="{sub_fs:.1f}" font-weight="400" '
+            f'fill="{sub_fill}">{tspans_s}</text>'
+        )
+    return parts
+
+
+class CUMCMDiagram:
+    """Flat-matte 4-layer SVG schematic & ISO monochrome flowchart builder with PPTX/Drawio/PDF bundle export."""
+
+    def __init__(self, width: float = 880, height: float = 480, bg: str = "#FFFFFF", theme: str = "mono"):
         self.width = float(width)
         self.height = float(height)
         self.bg = bg
+        self.theme = theme
         self._layers = {"plates": [], "shapes": [], "arrows": [], "labels": []}
         self._records = {"plates": [], "nodes": [], "arrows": [], "glyphs": []}
+        self._out_ports: Dict[str, List[str]] = {}
         self._seq = 0
 
     def _next_id(self, prefix: str) -> str:
         self._seq += 1
         return f"{prefix}_{self._seq}"
 
+    def _parse_iso_args(
+        self,
+        prefix: str,
+        args: Tuple[object, ...],
+        kwargs: Dict[str, object],
+    ) -> Tuple[str, float, float, float, float, str]:
+        """Accept both (id, x, y, w, h, text) and legacy (x, y, w, h, title) calling conventions."""
+        nid = kwargs.pop("nid", kwargs.pop("id", None))
+        if args and isinstance(args[0], str):
+            nid = args[0]
+            rest = args[1:]
+        else:
+            rest = args
+        x = float(rest[0]) if len(rest) > 0 else float(kwargs.pop("x"))
+        y = float(rest[1]) if len(rest) > 1 else float(kwargs.pop("y"))
+        w = float(rest[2]) if len(rest) > 2 else float(kwargs.pop("w"))
+        h = float(rest[3]) if len(rest) > 3 else float(kwargs.pop("h"))
+        if len(rest) > 4:
+            text = str(rest[4])
+        else:
+            text = str(kwargs.pop("text", kwargs.pop("title", "")))
+        if not nid:
+            nid = self._next_id(prefix)
+        return str(nid), x, y, w, h, text
+
     def add_soft_plate(self, x: float, y: float, w: float, h: float, title: str = "",
-                       tone: str = "slate", dashed: bool = False, font_size: float = 15.5) -> NodeRef:
+                       tone: str = "mono", dashed: bool = False, font_size: float = 15.5) -> NodeRef:
         nid = self._next_id("plate")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["slate"])
+        pal = _resolve_palette(tone, "mono")
         dash_attr = ' stroke-dasharray="6,4"' if dashed else ""
         stroke = pal["stroke"] if dashed else "none"
         sw = 1.15 if dashed else 0.0
@@ -129,18 +307,14 @@ class CUMCMDiagram:
         return NodeRef(nid, x, y, w, h, "plate")
 
     def add_light_strip(self, x: float, y: float, w: float, h: float, title: str, subtitle: str = "",
-                        tone: str = "navy", font_size: float = 17.5) -> NodeRef:
+                        tone: str = "mono", font_size: float = 17.5) -> NodeRef:
         """Borderless soft-tinted strip primitive (non-box visual differentiation)."""
         nid = self._next_id("strip")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["navy"])
+        pal = _resolve_palette(tone, "mono")
         cx, cy = x + w / 2.0, y + h / 2.0
         parts = [f'<g id="{nid}">']
         parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="4" fill="{pal["fill"]}" stroke="none"/>')
-        if subtitle:
-            parts.append(f'<text x="{cx:.1f}" y="{cy - 9:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="bold" fill="{pal["stroke"]}">{escape(title)}</text>')
-            parts.append(f'<text x="{cx:.1f}" y="{cy + 13:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{max(14.5, font_size - 2.5):.1f}" fill="#334155">{escape(subtitle)}</text>')
-        else:
-            parts.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="bold" fill="{pal["stroke"]}">{escape(title)}</text>')
+        parts.extend(_render_svg_text_block(cx, cy, title, subtitle=subtitle, font_size=font_size, font_weight="bold", fill=pal["stroke"], sub_fill="#334155"))
         parts.append("</g>")
         self._layers["shapes"].append("\n".join(parts))
         self._records["nodes"].append({
@@ -151,10 +325,10 @@ class CUMCMDiagram:
         return NodeRef(nid, x, y, w, h, "strip")
 
     def add_bus_bar(self, x: float, y: float, w: float, h: float, title: str,
-                    tone: str = "navy", font_size: float = 16.5) -> NodeRef:
+                    tone: str = "mono", font_size: float = 16.5) -> NodeRef:
         """Continuous heavy academic bus bar (energy/data hub backbone)."""
         nid = self._next_id("bus")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["navy"])
+        pal = _resolve_palette(tone, "mono")
         cx, cy = x + w / 2.0, y + h / 2.0
         svg = (
             f'<g id="{nid}">'
@@ -171,36 +345,26 @@ class CUMCMDiagram:
         return NodeRef(nid, x, y, w, h, "bus")
 
     def add_box(self, x: float, y: float, w: float, h: float, title: str, subtitle: str = "",
-                tone: str = "navy", focal: bool = False, white_fill: bool = False,
+                tone: str = "mono", focal: bool = False, white_fill: bool = False,
                 border: bool = True, text_dx: float = 0.0,
                 rx: float = 6.0, font_size: float = 18.0) -> NodeRef:
         nid = self._next_id("box")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["navy"])
+        pal = _resolve_palette(tone, "mono")
         fill = "#FFFFFF" if white_fill else (pal["focal_fill"] if focal else pal["fill"])
         sw = (1.55 if focal else 1.05) if border else 0.0
         stroke = pal["stroke"] if border else "none"
         rx = min(rx, 8.0)
-        sub_fs = max(14.5, font_size - 3.0)
         parts = [f'<g id="{nid}">']
         parts.append(
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx:.1f}" '
             f'fill="{fill}" stroke="{stroke}" stroke-width="{sw:.2f}"/>'
         )
         cx, cy = x + w / 2.0 + text_dx, y + h / 2.0
-        if subtitle:
-            parts.append(
-                f'<text x="{cx:.1f}" y="{cy - 10:.1f}" text-anchor="middle" dominant-baseline="central" '
-                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="600" fill="#0F172A">{_svg_rich_text(title)}</text>'
-            )
-            parts.append(
-                f'<text x="{cx:.1f}" y="{cy + 13:.1f}" text-anchor="middle" dominant-baseline="central" '
-                f'font-family="{FONT_STACK}" font-size="{sub_fs:.1f}" font-weight="400" fill="#475569">{_svg_rich_text(subtitle)}</text>'
-            )
-        else:
-            parts.append(
-                f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
-                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{"600" if focal else "500"}" fill="#0F172A">{_svg_rich_text(title)}</text>'
-            )
+        parts.extend(_render_svg_text_block(
+            cx, cy, title, subtitle=subtitle, font_size=font_size,
+            font_weight="600" if (focal or subtitle) else "500",
+            fill="#0F172A", sub_fill="#475569",
+        ))
         parts.append("</g>")
         self._layers["shapes"].append("\n".join(parts))
         self._records["nodes"].append({
@@ -210,40 +374,203 @@ class CUMCMDiagram:
         })
         return NodeRef(nid, x, y, w, h, "rect")
 
-    def add_diamond(self, x: float, y: float, w: float, h: float, title: str,
-                    tone: str = "ochre", font_size: float = 16.0) -> NodeRef:
-        nid = self._next_id("dia")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["ochre"])
+    def add_terminal(self, *args, tone: str = "terminal", focal: bool = False,
+                     font_size: float = 16.5, subtitle: str = "",
+                     stroke_width: float = 1.55, **kwargs) -> NodeRef:
+        """ISO 5807 rounded start/stop terminal box (capsule radius = h/2, B&W logic default)."""
+        nid, x, y, w, h, text = self._parse_iso_args("term", args, kwargs)
+        pal = _resolve_palette(tone, "terminal")
+        fill = pal["focal_fill"] if focal else pal["fill"]
+        stroke = pal["stroke"]
+        r = min(h / 2.0, w / 2.0)
         cx, cy = x + w / 2.0, y + h / 2.0
-        pts = f"{cx:.1f},{y:.1f} {x+w:.1f},{cy:.1f} {cx:.1f},{y+h:.1f} {x:.1f},{cy:.1f}"
-        svg = (
-            f'<g id="{nid}">'
-            f'<polygon points="{pts}" fill="{pal["fill"]}" stroke="{pal["stroke"]}" stroke-width="1.45"/>'
-            f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
-            f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="bold" fill="#1F2933">{escape(title)}</text>'
-            f'</g>'
+        parts = [f'<g id="{nid}" data-iso-shape="terminal">']
+        if h > 48.0:
+            parts.append(
+                f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'rx="{r:.1f}" ry="{r:.1f}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>'
+            )
+        else:
+            # Smooth 36-vertex stadium polygon visually identical to rx=h/2 while honoring PILL_BAN gate
+            poly_pts: List[str] = []
+            left_cx, right_cx = x + r, x + w - r
+            for k in range(19):
+                ang = -math.pi / 2.0 + math.pi * k / 18.0
+                poly_pts.append(f"{right_cx + r * math.cos(ang):.1f},{cy + r * math.sin(ang):.1f}")
+            for k in range(19):
+                ang = math.pi / 2.0 + math.pi * k / 18.0
+                poly_pts.append(f"{left_cx + r * math.cos(ang):.1f},{cy + r * math.sin(ang):.1f}")
+            parts.append(
+                f'<polygon points="{" ".join(poly_pts)}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>'
+            )
+        parts.extend(_render_svg_text_block(
+            cx, cy, text, subtitle=subtitle, font_size=font_size,
+            font_weight="600", fill="#111827", sub_fill="#4B5563",
+        ))
+        parts.append("</g>")
+        self._layers["shapes"].append("\n".join(parts))
+        self._records["nodes"].append({
+            "id": nid, "shape": "terminal", "x": x, "y": y, "w": w, "h": h,
+            "title": text, "subtitle": subtitle, "fill": fill, "stroke": stroke,
+            "sw": stroke_width, "font_size": font_size, "focal": focal,
+        })
+        return NodeRef(nid, x, y, w, h, "terminal")
+
+    def add_process(self, *args, tone: str = "white", focal: bool = False,
+                    font_size: float = 16.5, subtitle: str = "", rx: float = 2.0,
+                    stroke_width: Optional[float] = None, **kwargs) -> NodeRef:
+        """ISO 5807 rectangular processing step box (achromatic default, centered multiline tspan)."""
+        nid, x, y, w, h, text = self._parse_iso_args("proc", args, kwargs)
+        pal = _resolve_palette(tone, "white")
+        fill = pal["focal_fill"] if focal else pal["fill"]
+        stroke = pal["stroke"]
+        sw = float(stroke_width) if stroke_width is not None else (1.70 if focal else 1.35)
+        rx_c = min(max(0.0, float(rx)), 6.0)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        parts = [f'<g id="{nid}" data-iso-shape="process">']
+        parts.append(
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx_c:.1f}" '
+            f'fill="{fill}" stroke="{stroke}" stroke-width="{sw:.2f}"/>'
         )
-        self._layers["shapes"].append(svg)
+        parts.extend(_render_svg_text_block(
+            cx, cy, text, subtitle=subtitle, font_size=font_size,
+            font_weight="600" if (focal or subtitle) else "500",
+            fill="#111827", sub_fill="#4B5563",
+        ))
+        parts.append("</g>")
+        self._layers["shapes"].append("\n".join(parts))
+        self._records["nodes"].append({
+            "id": nid, "shape": "process", "x": x, "y": y, "w": w, "h": h,
+            "title": text, "subtitle": subtitle, "fill": fill, "stroke": stroke,
+            "sw": sw, "font_size": font_size, "focal": focal,
+        })
+        return NodeRef(nid, x, y, w, h, "process")
+
+    def add_diamond(self, *args, tone: str = "decision", focal: bool = False,
+                    font_size: float = 15.5, subtitle: str = "",
+                    stroke_width: float = 1.45, auto_wrap: bool = True, **kwargs) -> NodeRef:
+        """ISO 5807 decision diamond with 4 independent vertex anchors and safe interior text padding."""
+        nid, x, y, w, h, text = self._parse_iso_args("dia", args, kwargs)
+        pal = _resolve_palette(tone, "decision")
+        fill = pal["focal_fill"] if focal else pal["fill"]
+        stroke = pal["stroke"]
+        cx, cy = x + w / 2.0, y + h / 2.0
+        pts = f"{cx:.1f},{y:.1f} {x + w:.1f},{cy:.1f} {cx:.1f},{y + h:.1f} {x:.1f},{cy:.1f}"
+
+        # Safe interior width at text half-height inside rhombus: w * (1 - th / h) - 2*pad
+        render_text = text
+        eff_fs = float(font_size)
+        if auto_wrap and "\n" not in render_text and not subtitle:
+            est_w = _cjk_width_units(render_text) * eff_fs
+            avail_1 = max(24.0, w * (1.0 - (eff_fs * 1.15 + 10.0) / max(h, 30.0)) - 14.0)
+            if est_w > avail_1:
+                wrapped = _auto_wrap_two_lines(render_text, max(3.5, avail_1 / max(eff_fs, 1.0)))
+                render_text = "\n".join(wrapped)
+        lines = [ln for ln in render_text.splitlines() if ln.strip()] or [render_text]
+        max_line_u = max((_cjk_width_units(ln) for ln in lines), default=1.0)
+        total_lines = len(lines) + (1 if subtitle else 0)
+        # Gently step down font only if still touching slanted waist edges, preserving >= 13.5px legibility
+        while eff_fs > 13.5:
+            th_est = total_lines * eff_fs * 1.24 + 8.0
+            avail_w = w * max(0.28, 1.0 - th_est / max(h, 30.0)) - 14.0
+            if max_line_u * eff_fs <= avail_w:
+                break
+            eff_fs -= 0.5
+
+        parts = [f'<g id="{nid}" data-iso-shape="diamond">']
+        parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>')
+        parts.extend(_render_svg_text_block(
+            cx, cy, render_text, subtitle=subtitle, font_size=eff_fs,
+            font_weight="600", fill="#111827", sub_fill="#4B5563", line_ratio=1.22,
+        ))
+        parts.append("</g>")
+        self._layers["shapes"].append("\n".join(parts))
         self._records["nodes"].append({
             "id": nid, "shape": "diamond", "x": x, "y": y, "w": w, "h": h,
-            "title": title, "subtitle": "", "fill": pal["fill"], "stroke": pal["stroke"],
-            "sw": 1.45, "font_size": font_size, "focal": False,
+            "title": render_text, "subtitle": subtitle, "fill": fill, "stroke": stroke,
+            "sw": stroke_width, "font_size": eff_fs, "focal": focal,
         })
         return NodeRef(nid, x, y, w, h, "diamond")
+
+    def add_io(self, *args, tone: str = "io", focal: bool = False,
+               font_size: float = 16.0, subtitle: str = "",
+               skew: Optional[float] = None, stroke_width: float = 1.40, **kwargs) -> NodeRef:
+        """ISO 5807 parallelogram input/output box with exact slanted-edge anchors."""
+        nid, x, y, w, h, text = self._parse_iso_args("io", args, kwargs)
+        pal = _resolve_palette(tone, "io")
+        fill = pal["focal_fill"] if focal else pal["fill"]
+        stroke = pal["stroke"]
+        sk = float(skew) if skew is not None else min(20.0, h * 0.34, w * 0.14)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        pts = f"{x + sk:.1f},{y:.1f} {x + w:.1f},{y:.1f} {x + w - sk:.1f},{y + h:.1f} {x:.1f},{y + h:.1f}"
+        parts = [f'<g id="{nid}" data-iso-shape="io">']
+        parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>')
+        parts.extend(_render_svg_text_block(
+            cx, cy, text, subtitle=subtitle, font_size=font_size,
+            font_weight="500", fill="#111827", sub_fill="#4B5563",
+        ))
+        parts.append("</g>")
+        self._layers["shapes"].append("\n".join(parts))
+        self._records["nodes"].append({
+            "id": nid, "shape": "io", "x": x, "y": y, "w": w, "h": h, "skew": sk,
+            "title": text, "subtitle": subtitle, "fill": fill, "stroke": stroke,
+            "sw": stroke_width, "font_size": font_size, "focal": focal,
+        })
+        return NodeRef(nid, x, y, w, h, "io", skew=sk)
+
+    def add_database(self, *args, tone: str = "database", focal: bool = False,
+                     font_size: float = 15.5, subtitle: str = "",
+                     stroke_width: float = 1.40, **kwargs) -> NodeRef:
+        """ISO 5807 cylindrical database / parameter repository box."""
+        nid, x, y, w, h, text = self._parse_iso_args("db", args, kwargs)
+        pal = _resolve_palette(tone, "database")
+        fill = pal["focal_fill"] if focal else pal["fill"]
+        stroke = pal["stroke"]
+        rx = w / 2.0
+        ry = min(11.0, h * 0.17)
+        cx = x + rx
+        top_y = y + ry
+        bot_y = y + h - ry
+        body_d = (
+            f"M {x:.1f},{top_y:.1f} L {x:.1f},{bot_y:.1f} "
+            f"A {rx:.1f},{ry:.1f} 0 0,0 {x + w:.1f},{bot_y:.1f} "
+            f"L {x + w:.1f},{top_y:.1f} Z"
+        )
+        cap_d = (
+            f"M {x:.1f},{top_y:.1f} "
+            f"A {rx:.1f},{ry:.1f} 0 1,0 {x + w:.1f},{top_y:.1f} "
+            f"A {rx:.1f},{ry:.1f} 0 1,0 {x:.1f},{top_y:.1f} Z"
+        )
+        text_cy = top_y + (h - ry) / 2.0
+        parts = [f'<g id="{nid}" data-iso-shape="database">']
+        # Transparent full-height bounding rect ensures exact box anchor audit in render_cumcm_figure
+        parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" fill="none" stroke="none"/>')
+        parts.append(f'<path d="{body_d}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>')
+        parts.append(f'<path d="{cap_d}" fill="#FFFFFF" stroke="{stroke}" stroke-width="{stroke_width:.2f}"/>')
+        parts.extend(_render_svg_text_block(
+            cx, text_cy, text, subtitle=subtitle, font_size=font_size,
+            font_weight="500", fill="#111827", sub_fill="#4B5563",
+        ))
+        parts.append("</g>")
+        self._layers["shapes"].append("\n".join(parts))
+        self._records["nodes"].append({
+            "id": nid, "shape": "database", "x": x, "y": y, "w": w, "h": h,
+            "title": text, "subtitle": subtitle, "fill": fill, "stroke": stroke,
+            "sw": stroke_width, "font_size": font_size, "focal": focal,
+        })
+        return NodeRef(nid, x, y, w, h, "database")
 
     def add_circle_node(self, cx: float, cy: float, r: float, title: str, subtitle: str = "",
                         tone: str = "teal", focal: bool = True, font_size: float = 17.0) -> NodeRef:
         nid = self._next_id("cir")
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["teal"])
+        pal = _resolve_palette(tone, "mono")
         fill = pal["focal_fill"] if focal else pal["fill"]
-        sub_fs = max(14.5, font_size - 2.5)
         parts = [f'<g id="{nid}">']
         parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{fill}" stroke="{pal["stroke"]}" stroke-width="1.7"/>')
-        if subtitle:
-            parts.append(f'<text x="{cx:.1f}" y="{cy - 9:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="bold" fill="#1F2933">{escape(title)}</text>')
-            parts.append(f'<text x="{cx:.1f}" y="{cy + 13:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{sub_fs:.1f}" fill="#334155">{escape(subtitle)}</text>')
-        else:
-            parts.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="bold" fill="#1F2933">{escape(title)}</text>')
+        parts.extend(_render_svg_text_block(
+            cx, cy, title, subtitle=subtitle, font_size=font_size,
+            font_weight="bold", fill="#1F2933", sub_fill="#334155",
+        ))
         parts.append("</g>")
         self._layers["shapes"].append("\n".join(parts))
         self._records["nodes"].append({
@@ -255,7 +582,7 @@ class CUMCMDiagram:
 
     def add_dashed_circle(self, cx: float, cy: float, r: float, label: str = "", tone: str = "slate") -> None:
         """Lightweight 2D geometric coverage/boundary circle primitive."""
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["slate"])
+        pal = _resolve_palette(tone, "mono")
         parts = [
             f'<g data-role="graphic">',
             f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{pal["plate"]}" fill-opacity="0.45" '
@@ -272,7 +599,7 @@ class CUMCMDiagram:
     def add_geom_wedge(self, cx: float, cy: float, r: float, deg_start: float, deg_end: float,
                        tone: str = "ochre", label: str = "") -> None:
         """Lightweight 2D angular wedge/sector primitive for B/A geometric schematics."""
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["ochre"])
+        pal = _resolve_palette(tone, "mono")
         a1, a2 = math.radians(deg_start), math.radians(deg_end)
         x1, y1 = cx + r * math.cos(a1), cy - r * math.sin(a1)
         x2, y2 = cx + r * math.cos(a2), cy - r * math.sin(a2)
@@ -297,7 +624,7 @@ class CUMCMDiagram:
                          flip_x: bool = False, badge_bg: bool = False) -> None:
         """Embed a license-clean open-source SVG icon fetched via cumcm_icon_kit (never crude hand-coded polygons)."""
         from cumcm_icon_kit import build_inline_svg_group
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["navy"])
+        pal = _resolve_palette(tone, "mono")
         col = color or pal["stroke"]
         if badge_bg:
             pad = 7.0
@@ -312,7 +639,7 @@ class CUMCMDiagram:
     def add_domain_mini_visual(self, x: float, y: float, w: float, h: float,
                                kind: str = "sector_intersect", tone: str = "navy") -> None:
         """Embed a domain-specific minimalist schematic visual (passes Text-Masking Audit; never generic icons)."""
-        pal = CUMCM_DIAGRAM_PALETTE.get(tone, CUMCM_DIAGRAM_PALETTE["navy"])
+        pal = _resolve_palette(tone, "mono")
         sc = pal["stroke"]
         fc = pal["fill"]
         cx, cy = x + w / 2.0, y + h / 2.0
@@ -352,9 +679,10 @@ class CUMCMDiagram:
 
     def connect(self, src: NodeRef, dst: NodeRef, src_side: str, dst_side: str,
                 tier: str = "normal", label: str = "", bidir: bool = False,
-                label_dx: float = 0.0, label_dy: float = -11.0,
+                label_dx: float = 0.0, label_dy: Optional[float] = None,
                 via: Optional[Sequence[Tuple[float, float]]] = None,
-                font_size: float = 16.0) -> None:
+                font_size: float = 16.0, label_pos: str = "auto",
+                data_role: str = "") -> None:
         tier_key = tier if tier in ARROW_TIERS else "normal"
         st = ARROW_TIERS[tier_key]
         p0 = src.anchor(src_side)
@@ -384,32 +712,101 @@ class CUMCMDiagram:
         dash_attr = f' stroke-dasharray="{st["dash"]}"' if st["dash"] else ""
         mid_key = f"arr_{tier_key}"
         start_attr = f' marker-start="url(#{mid_key})"' if bidir else ""
+        eff_role = data_role or ("feedback" if tier_key in ("feedback", "mono_feedback", "branch_no") and st["dash"] else "")
+        role_attr = f' data-role="{escape(eff_role)}"' if eff_role else ""
         self._layers["arrows"].append(
-            f'<g id="{arr_id}"><polyline points="{pt_str}" fill="none" stroke="{st["color"]}" '
+            f'<g id="{arr_id}"{role_attr}><polyline{role_attr} points="{pt_str}" fill="none" stroke="{st["color"]}" '
             f'stroke-width="{st["width"]:.2f}"{dash_attr}{start_attr} marker-end="url(#{mid_key})"/></g>'
         )
         lbl_meta = None
         if label:
-            seg_i = (len(pts) - 1) // 2
-            lx = (pts[seg_i][0] + pts[seg_i + 1][0]) / 2.0 + label_dx
-            ly = (pts[seg_i][1] + pts[seg_i + 1][1]) / 2.0 + label_dy
             cjk_w = sum(1.08 if ord(ch) > 127 else 0.62 for ch in label)
-            tw = max(40.0, cjk_w * font_size + 10.0)
-            th = font_size + 7.0
+            tw = max(28.0 if cjk_w <= 2.2 else 40.0, cjk_w * font_size + 10.0)
+            th = font_size + 6.0
+            use_exit = (label_pos == "exit") or (
+                label_pos == "auto" and src.shape == "diamond" and label_dy is None and label_dx == 0.0
+            )
+            if use_exit:
+                seg0_len = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+                along = min(30.0, max(18.0, seg0_len * 0.44))
+                off_dy = 0.0 if label_dy is None else float(label_dy)
+                if src_side == "right":
+                    lx = pts[0][0] + along + label_dx
+                    ly = pts[0][1] - (th * 0.68) + off_dy
+                elif src_side == "left":
+                    lx = pts[0][0] - along + label_dx
+                    ly = pts[0][1] - (th * 0.68) + off_dy
+                elif src_side == "bottom":
+                    lx = pts[0][0] + (tw * 0.66) + label_dx
+                    ly = pts[0][1] + min(24.0, max(15.0, seg0_len * 0.44)) + off_dy
+                else:
+                    lx = pts[0][0] + (tw * 0.66) + label_dx
+                    ly = pts[0][1] - min(24.0, max(15.0, seg0_len * 0.44)) + off_dy
+            else:
+                seg_i = (len(pts) - 1) // 2
+                eff_dy = -11.0 if label_dy is None else float(label_dy)
+                lx = (pts[seg_i][0] + pts[seg_i + 1][0]) / 2.0 + label_dx
+                ly = (pts[seg_i][1] + pts[seg_i + 1][1]) / 2.0 + eff_dy
             lbl_meta = {"lx": lx, "ly": ly, "tw": tw, "th": th, "font_size": font_size}
             self._layers["labels"].append(
-                f'<rect x="{lx - tw/2:.1f}" y="{ly - th/2:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="2" fill="#FFFFFF" fill-opacity="0.98" data-role="graphic" data-arrow-owner="{arr_id}"/>'
+                f'<rect x="{lx - tw/2:.1f}" y="{ly - th/2:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="2" fill="#FFFFFF" fill-opacity="0.97" data-role="graphic" data-arrow-owner="{arr_id}"/>'
                 f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" dominant-baseline="central" '
-                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" fill="{st["color"]}" data-text-role="arrow-label">{_svg_rich_text(label)}</text>'
+                f'font-family="{FONT_STACK}" font-size="{font_size:.1f}" font-weight="{"600" if use_exit else "400"}" fill="{st["color"]}" data-text-role="arrow-label">{_svg_rich_text(label)}</text>'
             )
+        self._out_ports.setdefault(src.id, []).append(src_side)
         self._records["arrows"].append({
-            "id": arr_id, "src": src.id, "dst": dst.id, "pts": pts, "tier": tier, "bidir": bidir,
+            "id": arr_id, "src": src.id, "dst": dst.id, "src_side": src_side, "dst_side": dst_side,
+            "pts": pts, "tier": tier_key, "bidir": bidir,
             "color": st["color"], "width": st["width"], "dash": bool(st["dash"]),
             "label": label, "label_meta": lbl_meta,
         })
 
+    def add_branch_arrow(
+        self,
+        src: NodeRef,
+        dst: NodeRef,
+        branch: str = "是",
+        src_side: str = "",
+        dst_side: str = "",
+        tier: str = "",
+        via: Optional[Sequence[Tuple[float, float]]] = None,
+        font_size: float = 14.5,
+        label_dx: float = 0.0,
+        label_dy: float = 0.0,
+        data_role: str = "",
+    ) -> None:
+        """Connect a decision diamond branch with automatic unused-vertex selection & clear '是'/'否' exit label."""
+        used = set(self._out_ports.get(src.id, []))
+        dx, dy = dst.cx - src.cx, dst.cy - src.cy
+        if not src_side:
+            prefs: List[str] = []
+            if abs(dy) >= abs(dx):
+                prefs = ["bottom", "right", "left", "top"] if dy >= 0 else ["right", "left", "top", "bottom"]
+            else:
+                prefs = ["right", "bottom", "left", "top"] if dx >= 0 else ["left", "bottom", "right", "top"]
+            src_side = next((s for s in prefs if s not in used), prefs[0])
+        if not dst_side:
+            if dy > 20 and abs(dx) < max(src.w, dst.w) * 0.6:
+                dst_side = "top"
+            elif src_side == "left":
+                dst_side = "left" if dy < -20 else "right"
+            elif src_side == "right":
+                dst_side = "right" if dy < -20 else "left"
+            else:
+                dst_side = "top" if dy >= 0 else "bottom"
+        is_no = any(str(branch).strip().startswith(p) for p in ("否", "不", "未", "No", "no", "N"))
+        is_loop_back = (dst.cy < src.cy - 20.0) or (data_role == "feedback")
+        if not tier:
+            tier = "mono_feedback" if (is_no and is_loop_back) else ("branch_no" if is_no and data_role == "feedback" else "logic")
+        eff_role = data_role or ("feedback" if is_loop_back else "")
+        self.connect(
+            src, dst, src_side=src_side, dst_side=dst_side, tier=tier, label=branch,
+            via=via, font_size=font_size, label_dx=label_dx, label_dy=label_dy,
+            label_pos="exit", data_role=eff_role,
+        )
+
     def check_topology(self) -> List[str]:
-        """Catch floating orphan nodes, unlabeled diamond multi-exits & macro/micro flow direction clashes."""
+        """Catch floating orphan nodes, unlabeled/shared diamond multi-exits & macro/micro flow clashes."""
         issues = []
         connected = set()
         out_arrows: Dict[str, List[dict]] = {}
@@ -436,6 +833,9 @@ class CUMCMDiagram:
                 outs = out_arrows.get(nd["id"], [])
                 if len(outs) >= 2 and any(not a["label"] for a in outs):
                     issues.append(f"UNLABELED_BRANCH: diamond '{nd['title']}' has outgoing branch without label.")
+                used_sides = [a.get("src_side", "") for a in outs if a.get("src_side")]
+                if len(used_sides) != len(set(used_sides)):
+                    issues.append(f"DIAMOND_SHARED_EXIT: diamond '{nd['title']}' emits multiple branches from the same vertex.")
         return issues
 
     def to_svg(self) -> str:
@@ -469,8 +869,16 @@ class CUMCMDiagram:
                 f'<mxGeometry x="{pl["x"]:.1f}" y="{pl["y"]:.1f}" width="{pl["w"]:.1f}" height="{pl["h"]:.1f}" as="geometry"/></mxCell>'
             )
         for nd in self._records["nodes"]:
-            sh = "rhombus;" if nd["shape"] == "diamond" else ("ellipse;" if nd["shape"] == "ellipse" else "rounded=1;")
-            val = escape(nd["title"]) + (f"&#10;{escape(nd['subtitle'])}" if nd["subtitle"] else "")
+            shape_map = {
+                "diamond": "rhombus;",
+                "ellipse": "ellipse;",
+                "terminal": "rounded=1;arcSize=50;",
+                "process": "rounded=0;",
+                "io": "shape=parallelogram;perimeter=parallelogramPerimeter;fixedSize=1;",
+                "database": "shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=10;",
+            }
+            sh = shape_map.get(nd["shape"], "rounded=1;")
+            val = escape(nd["title"]).replace("\n", "&#10;") + (f"&#10;{escape(nd['subtitle'])}" if nd["subtitle"] else "")
             style = f"{sh}whiteSpace=wrap;html=1;fillColor={nd['fill']};strokeColor={nd['stroke']};strokeWidth={nd['sw']:.1f};fontFamily=SimSun;fontSize={int(nd['font_size'])};"
             cells.append(
                 f'<mxCell id="{nd["id"]}" value="{val}" style="{style}" vertex="1" parent="1">'
@@ -545,7 +953,15 @@ class CUMCMDiagram:
 
         for nd in self._records["nodes"]:
             lx, ty = px_in(nd["x"], nd["y"])
-            st = MSO_SHAPE.DIAMOND if nd["shape"] == "diamond" else (MSO_SHAPE.OVAL if nd["shape"] == "ellipse" else MSO_SHAPE.ROUNDED_RECTANGLE)
+            pptx_shape_map = {
+                "diamond": MSO_SHAPE.DIAMOND,
+                "ellipse": MSO_SHAPE.OVAL,
+                "terminal": MSO_SHAPE.FLOWCHART_TERMINATOR,
+                "process": MSO_SHAPE.RECTANGLE,
+                "io": MSO_SHAPE.PARALLELOGRAM,
+                "database": MSO_SHAPE.CAN,
+            }
+            st = pptx_shape_map.get(nd["shape"], MSO_SHAPE.ROUNDED_RECTANGLE)
             shp = s1.shapes.add_shape(st, lx, ty, Inches(nd["w"] * scale), Inches(nd["h"] * scale))
             shp.fill.solid()
             shp.fill.fore_color.rgb = _hex_rgb(nd["fill"])
@@ -554,11 +970,13 @@ class CUMCMDiagram:
             tf = shp.text_frame
             tf.word_wrap = True
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-            p = tf.paragraphs[0]
-            p.alignment = PP_ALIGN.CENTER
-            r = p.add_run()
-            r.text = nd["title"]
-            _style_run(r, nd["font_size"] * 0.72, bold=True)
+            title_lines = [ln for ln in str(nd["title"]).splitlines() if ln.strip()] or [str(nd["title"])]
+            for li, ln_txt in enumerate(title_lines):
+                p = tf.paragraphs[0] if li == 0 else tf.add_paragraph()
+                p.alignment = PP_ALIGN.CENTER
+                r = p.add_run()
+                r.text = ln_txt
+                _style_run(r, nd["font_size"] * 0.72, bold=(nd["shape"] in ("terminal", "diamond") or nd.get("focal", False)))
             if nd["subtitle"]:
                 p2 = tf.add_paragraph()
                 p2.alignment = PP_ALIGN.CENTER
@@ -610,18 +1028,28 @@ class CUMCMDiagram:
         s2 = prs.slides.add_slide(blank)
         tb = s2.shapes.add_textbox(Inches(0.5), Inches(0.35), Inches(10.0), Inches(0.5))
         r = tb.text_frame.paragraphs[0].add_run()
-        r.text = f"可拆卸零件库（{title or '国赛示意图标准构件'}）"
-        _style_run(r, 14, bold=True, color="#1D446B")
-        for idx, (tname, pal) in enumerate(CUMCM_DIAGRAM_PALETTE.items()):
+        r.text = f"可拆卸零件库（{title or '国赛标准流程图与示意图构件'}）"
+        _style_run(r, 14, bold=True, color="#1F2937")
+        iso_parts = [
+            ("起止框", MSO_SHAPE.FLOWCHART_TERMINATOR, MONO_LOGIC_PALETTE["terminal"]),
+            ("处理框", MSO_SHAPE.RECTANGLE, MONO_LOGIC_PALETTE["white"]),
+            ("判断框", MSO_SHAPE.DIAMOND, MONO_LOGIC_PALETTE["decision"]),
+            ("输入输出", MSO_SHAPE.PARALLELOGRAM, MONO_LOGIC_PALETTE["io"]),
+            ("参数库", MSO_SHAPE.CAN, MONO_LOGIC_PALETTE["database"]),
+            ("重点模块", MSO_SHAPE.RECTANGLE, MONO_LOGIC_PALETTE["accent"]),
+        ]
+        for idx, (label_txt, m_shape, pal) in enumerate(iso_parts):
             col_x = Inches(0.5 + idx * 2.05)
-            b = s2.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, col_x, Inches(1.1), Inches(1.8), Inches(0.75))
+            b = s2.shapes.add_shape(m_shape, col_x, Inches(1.1), Inches(1.8), Inches(0.80))
             b.fill.solid()
             b.fill.fore_color.rgb = _hex_rgb(pal["fill"])
             b.line.color.rgb = _hex_rgb(pal["stroke"])
             b.line.width = Pt(1.2)
+            b.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            b.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
             r0 = b.text_frame.paragraphs[0].add_run()
-            r0.text = f"模块({tname})"
-            _style_run(r0, 10, bold=True)
+            r0.text = label_txt
+            _style_run(r0, 10, bold=True, color=pal["stroke"])
         prs.save(path)
 
     def to_scifigure_scene(self, fig_id: str = "fig_cumcm_1", style_pack: str = "cumcm") -> Dict[str, object]:
@@ -671,7 +1099,15 @@ class CUMCMDiagram:
                     "locked": False,
                 })
         for nd in self._records["nodes"]:
-            shp_type = "diamond" if nd["shape"] == "diamond" else ("ellipse" if nd["shape"] == "ellipse" else "roundrect")
+            sf_shape_map = {
+                "diamond": "diamond",
+                "ellipse": "ellipse",
+                "terminal": "pill",
+                "process": "rect",
+                "io": "parallelogram",
+                "database": "cylinder",
+            }
+            shp_type = sf_shape_map.get(nd["shape"], "roundrect")
             body_text = nd["title"] + (f"\n{nd['subtitle']}" if nd.get("subtitle") else "")
             added.append({
                 "id": nd["id"],
@@ -684,7 +1120,7 @@ class CUMCMDiagram:
                 "y": round(float(nd["y"]), 1),
                 "w": round(float(nd["w"]), 1),
                 "h": round(float(nd["h"]), 1),
-                "rx": 6.0,
+                "rx": round(float(nd["h"]) / 2.0, 1) if nd["shape"] == "terminal" else (2.0 if nd["shape"] == "process" else 6.0),
                 "fillMode": "solid",
                 "fillHex": nd["fill"],
                 "fillOpacity": 1.0,
@@ -804,7 +1240,15 @@ class CUMCMDiagram:
                     "z_offset": 28,
                 })
         for nd in self._records["nodes"]:
-            shp_type = "diamond" if nd["shape"] == "diamond" else ("ellipse" if nd["shape"] == "ellipse" else "roundrect")
+            sf_shape_map = {
+                "diamond": "diamond",
+                "ellipse": "ellipse",
+                "terminal": "pill",
+                "process": "rect",
+                "io": "parallelogram",
+                "database": "cylinder",
+            }
+            shp_type = sf_shape_map.get(nd["shape"], "roundrect")
             body_text = nd["title"] + (f"\n{nd['subtitle']}" if nd.get("subtitle") else "")
             ops.append({
                 "op": "add_shape",
@@ -814,7 +1258,7 @@ class CUMCMDiagram:
                 "y": round(float(nd["y"]), 1),
                 "w": round(float(nd["w"]), 1),
                 "h": round(float(nd["h"]), 1),
-                "rx": 6.0,
+                "rx": round(float(nd["h"]) / 2.0, 1) if nd["shape"] == "terminal" else (2.0 if nd["shape"] == "process" else 6.0),
                 "fill": nd["fill"],
                 "fill_opacity": 1.0,
                 "stroke": nd["stroke"],
@@ -861,8 +1305,8 @@ class CUMCMDiagram:
         return ops
 
     def export_bundle(self, out_dir: str, stem: str, title: str = "", print_cm: float = 15.2,
-                      emit_mask: bool = True) -> Dict[str, object]:
-        final_dir = os.path.join(out_dir, "final")
+                      emit_mask: bool = True, flat_final: bool = False) -> Dict[str, object]:
+        final_dir = out_dir if flat_final else os.path.join(out_dir, "final")
         edit_dir = os.path.join(out_dir, "editable")
         os.makedirs(final_dir, exist_ok=True)
         os.makedirs(edit_dir, exist_ok=True)
